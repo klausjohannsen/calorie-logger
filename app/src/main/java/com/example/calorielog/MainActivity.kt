@@ -131,7 +131,7 @@ data class FoodImportResult(
 
 // ---------- Local SQLite database ----------
 
-class CalorieDbHelper(context: Context) : SQLiteOpenHelper(context, "calorie_log.db", null, 104) {
+class CalorieDbHelper(context: Context) : SQLiteOpenHelper(context, "calorie_log.db", null, 105) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -273,7 +273,8 @@ class CalorieDbHelper(context: Context) : SQLiteOpenHelper(context, "calorie_log
             NutrientSeed(12L, "Vitamin B12", "mcg", 11),
             NutrientSeed(13L, "Vitamin D", "mcg", 12),
             NutrientSeed(14L, "Calcium", "mg", 13),
-            NutrientSeed(15L, "Magnesium", "mg", 14)
+            NutrientSeed(15L, "Magnesium", "mg", 14),
+            NutrientSeed(16L, "Ethanol", "g", 15)
         )
         defaults.forEach { item ->
             val values = ContentValues().apply {
@@ -283,7 +284,6 @@ class CalorieDbHelper(context: Context) : SQLiteOpenHelper(context, "calorie_log
                 put("sort_order", item.sortOrder)
             }
             db.insertWithOnConflict("nutrients", null, values, SQLiteDatabase.CONFLICT_IGNORE)
-            db.update("nutrients", values, "id = ?", arrayOf(item.id.toString()))
         }
     }
 
@@ -959,6 +959,7 @@ fun nutrientHeaderAliases(name: String): List<String> {
         "Vitamin D" -> listOf("vitamind", "vitamin d", "vit d", "vitamind3", "vitamin d3", "d3")
         "Calcium" -> listOf("calcium", "ca")
         "Magnesium" -> listOf("magnesium", "mg", "mag")
+        "Ethanol" -> listOf("ethanol")
         else -> listOf(normalizeCsvHeader(name))
     }
 }
@@ -1026,10 +1027,14 @@ fun parseNutrientString(text: String, nutrients: List<Nutrient>): Map<Long, Doub
     pairRegex.findAll(text).forEach { match ->
         val rawLabel = match.groupValues[1]
         val rawValue = match.groupValues[2]
+        val normalizedLabel = normalizeNutritionLabel(rawLabel)
+        if (normalizedLabel == "ethanol" && !Regex("^\\s*[-+]?[0-9]+(?:[.,][0-9]+)?\\s*g\\s*$", RegexOption.IGNORE_CASE).matches(rawValue)) {
+            throw IllegalArgumentException("Ethanol must include a value in grams, such as 3g.")
+        }
         val numericPart = Regex("[-+]?[0-9]+(?:[.,][0-9]+)?").find(rawValue)?.value
         val value = numericPart?.let { parseDouble(it) }
         if (value != null) {
-            valuesByAlias[normalizeNutritionLabel(rawLabel)] = value
+            valuesByAlias[normalizedLabel] = value
         }
     }
 
@@ -2345,7 +2350,11 @@ fun AddIndividualMealScreen(
     var quantity by remember { mutableStateOf("1") }
     var unit by remember { mutableStateOf("portion") }
     var pasteText by remember { mutableStateOf("") }
-    val fields = remember { nutrients.associate { it.id to mutableStateOf("") } }
+    val fields = remember {
+        nutrients.associate { nutrient ->
+            nutrient.id to mutableStateOf(if (nutrient.id == 16L) "0" else "")
+        }
+    }
     var error by remember { mutableStateOf<String?>(null) }
 
     AppFormScreen(
@@ -2388,11 +2397,15 @@ fun AddIndividualMealScreen(
                 minLines = 3
             )
             AppSecondaryButton(onClick = {
-                val parsed = parseNutrientString(pasteText, nutrients)
-                parsed.forEach { (nutrientId, value) ->
-                    fields[nutrientId]?.value = formatInputNumber(value)
+                try {
+                    val parsed = parseNutrientString(pasteText, nutrients)
+                    parsed.forEach { (nutrientId, value) ->
+                        fields[nutrientId]?.value = formatInputNumber(value)
+                    }
+                    error = if (parsed.isEmpty()) "No recognizable nutrient values found." else null
+                } catch (e: IllegalArgumentException) {
+                    error = e.message
                 }
-                error = if (parsed.isEmpty()) "No recognizable nutrient values found." else null
             }) { Text("Read string") }
         }
 
@@ -2457,7 +2470,9 @@ fun EditDailyEntryScreen(
     var lastQuantityForScaling by remember(entryId) { mutableStateOf(entry.quantity) }
     val fields = remember(entryId) {
         nutrients.associate { nutrient ->
-            nutrient.id to mutableStateOf(formatInputNumber(entry.nutrients[nutrient.id]))
+            nutrient.id to mutableStateOf(
+                formatInputNumber(entry.nutrients[nutrient.id] ?: if (nutrient.id == 16L) 0.0 else null)
+            )
         }
     }
     var error by remember(entryId) { mutableStateOf<String?>(null) }
@@ -2640,7 +2655,11 @@ fun AddFoodItemScreen(
     var name by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf("1 piece") }
     var pasteText by remember { mutableStateOf("") }
-    val fields = remember { nutrients.associate { it.id to mutableStateOf("") } }
+    val fields = remember {
+        nutrients.associate { nutrient ->
+            nutrient.id to mutableStateOf(if (nutrient.id == 16L) "0" else "")
+        }
+    }
     var error by remember { mutableStateOf<String?>(null) }
 
     AppFormScreen(
@@ -2676,11 +2695,15 @@ fun AddFoodItemScreen(
                 minLines = 3
             )
             AppSecondaryButton(onClick = {
-                val parsed = parseNutrientString(pasteText, nutrients)
-                parsed.forEach { (nutrientId, value) ->
-                    fields[nutrientId]?.value = formatInputNumber(value)
+                try {
+                    val parsed = parseNutrientString(pasteText, nutrients)
+                    parsed.forEach { (nutrientId, value) ->
+                        fields[nutrientId]?.value = formatInputNumber(value)
+                    }
+                    error = if (parsed.isEmpty()) "No recognizable nutrient values found." else null
+                } catch (e: IllegalArgumentException) {
+                    error = e.message
                 }
-                error = if (parsed.isEmpty()) "No recognizable nutrient values found." else null
             }) { Text("Read string") }
         }
 
@@ -2742,7 +2765,9 @@ fun EditFoodItemScreen(
     var pasteText by remember(foodItemId) { mutableStateOf("") }
     val fields = remember(foodItemId) {
         nutrients.associate { nutrient ->
-            nutrient.id to mutableStateOf(formatInputNumber(existingAmounts[nutrient.id]))
+            nutrient.id to mutableStateOf(
+                formatInputNumber(existingAmounts[nutrient.id] ?: if (nutrient.id == 16L) 0.0 else null)
+            )
         }
     }
     var error by remember { mutableStateOf<String?>(null) }
@@ -2780,11 +2805,15 @@ fun EditFoodItemScreen(
                 minLines = 3
             )
             AppSecondaryButton(onClick = {
-                val parsed = parseNutrientString(pasteText, nutrients)
-                parsed.forEach { (nutrientId, value) ->
-                    fields[nutrientId]?.value = formatInputNumber(value)
+                try {
+                    val parsed = parseNutrientString(pasteText, nutrients)
+                    parsed.forEach { (nutrientId, value) ->
+                        fields[nutrientId]?.value = formatInputNumber(value)
+                    }
+                    error = if (parsed.isEmpty()) "No recognizable nutrient values found." else null
+                } catch (e: IllegalArgumentException) {
+                    error = e.message
                 }
-                error = if (parsed.isEmpty()) "No recognizable nutrient values found." else null
             }) { Text("Read string") }
         }
 
