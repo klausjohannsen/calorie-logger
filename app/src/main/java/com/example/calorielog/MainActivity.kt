@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
@@ -44,6 +45,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
@@ -1084,6 +1086,7 @@ enum class SummaryMode {
 private val defaultThemePreset = ThemePreset.CalmLavender
 private const val SETTINGS_PREFS_NAME = "calorie_log_settings"
 private const val THEME_PRESET_PREFS_KEY = "theme_preset"
+private const val SHOW_BACK_BUTTONS_PREFS_KEY = "show_back_buttons"
 
 private fun ThemePreset.displayName(): String = when (this) {
     ThemePreset.CalmLavender -> "Calm lavender"
@@ -1104,6 +1107,20 @@ private fun saveThemePreset(context: Context, preset: ThemePreset) {
         .getSharedPreferences(SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
         .edit()
         .putString(THEME_PRESET_PREFS_KEY, preset.name)
+        .apply()
+}
+
+private fun loadShowBackButtons(context: Context): Boolean {
+    return context
+        .getSharedPreferences(SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
+        .getBoolean(SHOW_BACK_BUTTONS_PREFS_KEY, true)
+}
+
+private fun saveShowBackButtons(context: Context, show: Boolean) {
+    context
+        .getSharedPreferences(SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putBoolean(SHOW_BACK_BUTTONS_PREFS_KEY, show)
         .apply()
 }
 
@@ -1527,6 +1544,7 @@ fun AppFormScreen(
     title: String,
     subtitle: String? = null,
     onBack: () -> Unit,
+    showBackButtons: Boolean,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(
@@ -1536,7 +1554,9 @@ fun AppFormScreen(
         verticalArrangement = Arrangement.spacedBy(AppFormScreenSpacing)
     ) {
         Header(title, subtitle)
-        BackAppButton(onBack)
+        if (showBackButtons) {
+            BackAppButton(onBack)
+        }
         content()
         Spacer(Modifier.height(8.dp))
     }
@@ -1653,6 +1673,22 @@ fun CalorieLogApp(repository: CalorieRepository) {
     var selectedDate by remember { mutableStateOf(LocalDate.now()) }
     var selectedSummaryMonth by remember { mutableStateOf(LocalDate.now().withDayOfMonth(1)) }
     var selectedThemePreset by remember { mutableStateOf(loadSavedThemePreset(context)) }
+    var showBackButtons by remember { mutableStateOf(loadShowBackButtons(context)) }
+    val navigateBack: () -> Unit = {
+        screen = when (screen) {
+            Screen.Today -> Screen.Today
+            Screen.FoodDatabase -> Screen.Today
+            Screen.AddFoodItem,
+            Screen.EditFoodItem -> Screen.FoodDatabase
+            Screen.AddFoodToDay,
+            Screen.AddIndividualMeal,
+            Screen.SkipDay,
+            Screen.CaloriesUsed,
+            Screen.EditDailyEntry -> Screen.Today
+        }
+    }
+
+    BackHandler(enabled = screen != Screen.Today, onBack = navigateBack)
 
     CalorieLogTheme(themePreset = selectedThemePreset) {
         Surface(
@@ -1672,6 +1708,7 @@ fun CalorieLogApp(repository: CalorieRepository) {
                         selectedDate = selectedDate,
                         selectedSummaryMonth = selectedSummaryMonth,
                         selectedThemePreset = selectedThemePreset,
+                        showBackButtons = showBackButtons,
                         refresh = refresh,
                         onPreviousDay = { selectedDate = selectedDate.minusDays(1) },
                         onNextDay = { selectedDate = selectedDate.plusDays(1) },
@@ -1692,6 +1729,10 @@ fun CalorieLogApp(repository: CalorieRepository) {
                             selectedThemePreset = preset
                             saveThemePreset(context, preset)
                         },
+                        onShowBackButtonsChanged = { show ->
+                            showBackButtons = show
+                            saveShowBackButtons(context, show)
+                        },
                         onEditEntry = { entry ->
                             selectedDailyEntryId = entry.id
                             screen = Screen.EditDailyEntry
@@ -1701,7 +1742,8 @@ fun CalorieLogApp(repository: CalorieRepository) {
                     Screen.AddFoodToDay -> AddFoodToDayScreen(
                         repository = repository,
                         date = selectedDate.toString(),
-                        onBack = { screen = Screen.Today },
+                        onBack = navigateBack,
+                        showBackButtons = showBackButtons,
                         onSaved = {
                             refresh++
                             screen = Screen.Today
@@ -1710,7 +1752,8 @@ fun CalorieLogApp(repository: CalorieRepository) {
                     Screen.AddIndividualMeal -> AddIndividualMealScreen(
                         repository = repository,
                         date = selectedDate.toString(),
-                        onBack = { screen = Screen.Today },
+                        onBack = navigateBack,
+                        showBackButtons = showBackButtons,
                         onSaved = {
                             refresh++
                             screen = Screen.Today
@@ -1719,7 +1762,8 @@ fun CalorieLogApp(repository: CalorieRepository) {
                     Screen.SkipDay -> SkipDayScreen(
                         repository = repository,
                         date = selectedDate.toString(),
-                        onBack = { screen = Screen.Today },
+                        onBack = navigateBack,
+                        showBackButtons = showBackButtons,
                         onSaved = {
                             refresh++
                             screen = Screen.Today
@@ -1728,7 +1772,8 @@ fun CalorieLogApp(repository: CalorieRepository) {
                     Screen.CaloriesUsed -> CaloriesUsedScreen(
                         repository = repository,
                         date = selectedDate.toString(),
-                        onBack = { screen = Screen.Today },
+                        onBack = navigateBack,
+                        showBackButtons = showBackButtons,
                         onSaved = {
                             refresh++
                             screen = Screen.Today
@@ -1737,7 +1782,8 @@ fun CalorieLogApp(repository: CalorieRepository) {
                     Screen.FoodDatabase -> FoodDatabaseScreen(
                         repository = repository,
                         refresh = refresh,
-                        onBack = { screen = Screen.Today },
+                        onBack = navigateBack,
+                        showBackButtons = showBackButtons,
                         onAddFoodItem = { screen = Screen.AddFoodItem },
                         onEditFoodItem = { item ->
                             selectedFoodItemId = item.id
@@ -1747,7 +1793,8 @@ fun CalorieLogApp(repository: CalorieRepository) {
                     )
                     Screen.AddFoodItem -> AddFoodItemScreen(
                         repository = repository,
-                        onBack = { screen = Screen.FoodDatabase },
+                        onBack = navigateBack,
+                        showBackButtons = showBackButtons,
                         onSaved = {
                             refresh++
                             screen = Screen.FoodDatabase
@@ -1756,7 +1803,8 @@ fun CalorieLogApp(repository: CalorieRepository) {
                     Screen.EditFoodItem -> EditFoodItemScreen(
                         repository = repository,
                         foodItemId = selectedFoodItemId,
-                        onBack = { screen = Screen.FoodDatabase },
+                        onBack = navigateBack,
+                        showBackButtons = showBackButtons,
                         onSaved = {
                             refresh++
                             screen = Screen.FoodDatabase
@@ -1765,7 +1813,8 @@ fun CalorieLogApp(repository: CalorieRepository) {
                     Screen.EditDailyEntry -> EditDailyEntryScreen(
                         repository = repository,
                         entryId = selectedDailyEntryId,
-                        onBack = { screen = Screen.Today },
+                        onBack = navigateBack,
+                        showBackButtons = showBackButtons,
                         onSaved = {
                             refresh++
                             screen = Screen.Today
@@ -1802,6 +1851,7 @@ fun TodayScreen(
     selectedDate: LocalDate,
     selectedSummaryMonth: LocalDate,
     selectedThemePreset: ThemePreset,
+    showBackButtons: Boolean,
     refresh: Int,
     onPreviousDay: () -> Unit,
     onNextDay: () -> Unit,
@@ -1816,6 +1866,7 @@ fun TodayScreen(
     onClearCaloriesUsed: () -> Unit,
     onFoodDb: () -> Unit,
     onThemeSelected: (ThemePreset) -> Unit,
+    onShowBackButtonsChanged: (Boolean) -> Unit,
     onEditEntry: (DailyEntry) -> Unit,
     onChanged: () -> Unit
 ) {
@@ -2015,6 +2066,8 @@ fun TodayScreen(
             SettingsDialog(
                 selectedThemePreset = selectedThemePreset,
                 onThemeSelected = onThemeSelected,
+                showBackButtons = showBackButtons,
+                onShowBackButtonsChanged = onShowBackButtonsChanged,
                 onDismiss = { showSettingsDialog = false }
             )
         }
@@ -2040,6 +2093,8 @@ fun TodayScreen(
 fun SettingsDialog(
     selectedThemePreset: ThemePreset,
     onThemeSelected: (ThemePreset) -> Unit,
+    showBackButtons: Boolean,
+    onShowBackButtonsChanged: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     AppAlertDialog(
@@ -2078,6 +2133,23 @@ fun SettingsDialog(
                         }
                     }
                 }
+                AppDialogSection(title = "Controls") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Show Back buttons",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Switch(
+                            checked = showBackButtons,
+                            onCheckedChange = onShowBackButtonsChanged
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -2093,6 +2165,7 @@ fun CaloriesUsedScreen(
     repository: CalorieRepository,
     date: String,
     onBack: () -> Unit,
+    showBackButtons: Boolean,
     onSaved: () -> Unit
 ) {
     val existing = remember(date) { repository.getCaloriesUsed(date)?.let { formatNumber(it) }.orEmpty() }
@@ -2102,7 +2175,8 @@ fun CaloriesUsedScreen(
     AppFormScreen(
         title = "Calories used",
         subtitle = date,
-        onBack = onBack
+        onBack = onBack,
+        showBackButtons = showBackButtons
     ) {
         AppFormSection(
             title = "Daily expenditure",
@@ -2145,6 +2219,7 @@ fun SkipDayScreen(
     repository: CalorieRepository,
     date: String,
     onBack: () -> Unit,
+    showBackButtons: Boolean,
     onSaved: () -> Unit
 ) {
     val existingComment = remember(date) { repository.getSkippedDayComment(date).orEmpty() }
@@ -2154,7 +2229,8 @@ fun SkipDayScreen(
     AppFormScreen(
         title = "Skip day",
         subtitle = date,
-        onBack = onBack
+        onBack = onBack,
+        showBackButtons = showBackButtons
     ) {
         AppFormSection(
             title = "Skip comment",
@@ -2196,6 +2272,7 @@ fun AddFoodToDayScreen(
     repository: CalorieRepository,
     date: String,
     onBack: () -> Unit,
+    showBackButtons: Boolean,
     onSaved: () -> Unit
 ) {
     val foodItems = remember { repository.getFoodItems() }
@@ -2205,7 +2282,8 @@ fun AddFoodToDayScreen(
     AppFormScreen(
         title = "Add food",
         subtitle = "For $date",
-        onBack = onBack
+        onBack = onBack,
+        showBackButtons = showBackButtons
     ) {
         if (foodItems.isEmpty()) {
             AppFormSection(title = "Available items") {
@@ -2259,6 +2337,7 @@ fun AddIndividualMealScreen(
     repository: CalorieRepository,
     date: String,
     onBack: () -> Unit,
+    showBackButtons: Boolean,
     onSaved: () -> Unit
 ) {
     val nutrients = remember { repository.getNutrients() }
@@ -2272,7 +2351,8 @@ fun AddIndividualMealScreen(
     AppFormScreen(
         title = "Add individual meal",
         subtitle = "For $date",
-        onBack = onBack
+        onBack = onBack,
+        showBackButtons = showBackButtons
     ) {
         AppFormSection(title = "Basic details") {
             AppOutlinedTextField(
@@ -2347,12 +2427,15 @@ fun EditDailyEntryScreen(
     repository: CalorieRepository,
     entryId: Long?,
     onBack: () -> Unit,
+    showBackButtons: Boolean,
     onSaved: () -> Unit
 ) {
     if (entryId == null) {
         Header("Edit daily entry")
         Text("No entry selected.")
-        BackAppButton(onBack)
+        if (showBackButtons) {
+            BackAppButton(onBack)
+        }
         return
     }
 
@@ -2362,7 +2445,9 @@ fun EditDailyEntryScreen(
     if (entry == null) {
         Header("Edit daily entry")
         Text("Entry not found.")
-        BackAppButton(onBack)
+        if (showBackButtons) {
+            BackAppButton(onBack)
+        }
         return
     }
 
@@ -2393,7 +2478,8 @@ fun EditDailyEntryScreen(
     AppFormScreen(
         title = "Edit daily entry",
         subtitle = entry.date,
-        onBack = onBack
+        onBack = onBack,
+        showBackButtons = showBackButtons
     ) {
         AppFormSection(title = "Basic details") {
             AppOutlinedTextField(
@@ -2454,6 +2540,7 @@ fun FoodDatabaseScreen(
     repository: CalorieRepository,
     refresh: Int,
     onBack: () -> Unit,
+    showBackButtons: Boolean,
     onAddFoodItem: () -> Unit,
     onEditFoodItem: (FoodItem) -> Unit,
     onChanged: () -> Unit
@@ -2499,7 +2586,9 @@ fun FoodDatabaseScreen(
         Header("Food database", "Standard items with your practical units")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AppButton(onClick = onAddFoodItem) { Text("Add item") }
-            AppTextButton(onClick = onBack) { Text("Back") }
+            if (showBackButtons) {
+                AppTextButton(onClick = onBack) { Text("Back") }
+            }
         }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2544,6 +2633,7 @@ fun FoodDatabaseScreen(
 fun AddFoodItemScreen(
     repository: CalorieRepository,
     onBack: () -> Unit,
+    showBackButtons: Boolean,
     onSaved: () -> Unit
 ) {
     val nutrients = remember { repository.getNutrients() }
@@ -2556,7 +2646,8 @@ fun AddFoodItemScreen(
     AppFormScreen(
         title = "Add food item",
         subtitle = "Values are per practical unit, not per 100 g",
-        onBack = onBack
+        onBack = onBack,
+        showBackButtons = showBackButtons
     ) {
         AppFormSection(title = "Basic details") {
             AppOutlinedTextField(
@@ -2621,12 +2712,15 @@ fun EditFoodItemScreen(
     repository: CalorieRepository,
     foodItemId: Long?,
     onBack: () -> Unit,
+    showBackButtons: Boolean,
     onSaved: () -> Unit
 ) {
     if (foodItemId == null) {
         Header("Edit food item")
         Text("No food item selected.")
-        BackAppButton(onBack)
+        if (showBackButtons) {
+            BackAppButton(onBack)
+        }
         return
     }
 
@@ -2637,7 +2731,9 @@ fun EditFoodItemScreen(
     if (foodItem == null) {
         Header("Edit food item")
         Text("Food item not found.")
-        BackAppButton(onBack)
+        if (showBackButtons) {
+            BackAppButton(onBack)
+        }
         return
     }
 
@@ -2654,7 +2750,8 @@ fun EditFoodItemScreen(
     AppFormScreen(
         title = "Edit food item",
         subtitle = "Changes affect future log entries only",
-        onBack = onBack
+        onBack = onBack,
+        showBackButtons = showBackButtons
     ) {
         AppFormSection(title = "Basic details") {
             AppOutlinedTextField(
