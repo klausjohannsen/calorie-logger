@@ -1,6 +1,7 @@
 package com.example.calorielog
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -59,6 +60,39 @@ class EthanolTrackingTest {
         assertEquals("40", oldRows.last()[4])
         assertEquals(listOf("ethanol"), nutrientHeaderAliases("Ethanol"))
         assertEquals("ethanol", csvHeaderForNutrient("Ethanol"))
+    }
+
+    @Test
+    fun missingCaloriesUsedIsUnavailableInsteadOfZero() {
+        assertNull(averageKnownValue(0.0, 0))
+        assertEquals(0.0, averageKnownValue(0.0, 1) ?: Double.NaN, 0.0)
+    }
+
+    @Test
+    fun calorieDifferenceIsUnavailableWhenCaloriesUsedIsMissing() {
+        assertNull(calculateAverageCalorieDifference(2000.0, 0.0, 0))
+    }
+
+    @Test
+    fun monthlyCalorieAveragesExcludeDaysWithoutCaloriesUsed() {
+        assertEquals(2500.0, averageKnownValue(5000.0, 2) ?: Double.NaN, 0.0)
+        assertEquals(
+            -400.0,
+            calculateAverageCalorieDifference(4200.0, 5000.0, 2) ?: Double.NaN,
+            0.0
+        )
+    }
+
+    @Test
+    fun caloriesAndNutrientsStillAverageAcrossAllNonSkippedDays() {
+        assertEquals(2000.0, averageAcrossDays(6000.0, 3), 0.0)
+        assertEquals(100.0, averageAcrossDays(300.0, 3), 0.0)
+        assertEquals(5.0, averageAcrossDays(15.0, 3), 0.0)
+    }
+
+    @Test
+    fun explicitlySkippedDaysRemainExcludedFromAverages() {
+        assertEquals(2000.0, averageAcrossDays(4000.0, 2), 0.0)
     }
 
     private fun assertInvalidEthanol(text: String) {

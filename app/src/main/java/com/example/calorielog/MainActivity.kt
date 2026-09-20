@@ -106,8 +106,23 @@ data class MonthlyAverageSummary(
     val skippedDays: Int,
     val nonSkippedDays: Int,
     val averages: Map<Long, Double>,
-    val averageCaloriesUsed: Double,
-    val averageCalorieDifference: Double
+    val averageCaloriesUsed: Double?,
+    val averageCalorieDifference: Double?
+)
+
+fun averageAcrossDays(total: Double, dayCount: Int): Double =
+    if (dayCount > 0) total / dayCount else 0.0
+
+fun averageKnownValue(total: Double, knownDayCount: Int): Double? =
+    if (knownDayCount > 0) total / knownDayCount else null
+
+fun calculateAverageCalorieDifference(
+    totalCaloriesEatenOnKnownUseDays: Double,
+    totalCaloriesUsed: Double,
+    knownUseDays: Int
+): Double? = averageKnownValue(
+    totalCaloriesEatenOnKnownUseDays - totalCaloriesUsed,
+    knownUseDays
 )
 
 data class NutrientSourceContribution(
@@ -767,8 +782,8 @@ class CalorieRepository(context: Context) {
                 skippedDays = 0,
                 nonSkippedDays = 0,
                 averages = zeroAverages,
-                averageCaloriesUsed = 0.0,
-                averageCalorieDifference = 0.0
+                averageCaloriesUsed = null,
+                averageCalorieDifference = null
             )
         }
 
@@ -799,12 +814,26 @@ class CalorieRepository(context: Context) {
             }
         }
 
-        val totalCaloriesUsed = db.rawQuery(
+        val caloriesUsedStats = db.rawQuery(
             """
-            SELECT COALESCE(SUM(d.calories_used), 0)
+            SELECT COUNT(*), COALESCE(SUM(d.calories_used), 0)
             FROM day_energy d
             LEFT JOIN skipped_days s ON s.date = d.date
             WHERE d.date >= ? AND d.date <= ? AND s.date IS NULL
+            """.trimIndent(),
+            arrayOf(startDate, endDate)
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getInt(0) to cursor.getDouble(1) else 0 to 0.0
+        }
+
+        val totalCaloriesEatenOnKnownUseDays = db.rawQuery(
+            """
+            SELECT COALESCE(SUM(n.amount), 0)
+            FROM daily_log_entries e
+            JOIN daily_log_nutrients n ON n.entry_id = e.id AND n.nutrient_id = 1
+            JOIN day_energy d ON d.date = e.date
+            LEFT JOIN skipped_days s ON s.date = e.date
+            WHERE e.date >= ? AND e.date <= ? AND s.date IS NULL
             """.trimIndent(),
             arrayOf(startDate, endDate)
         ).use { cursor ->
@@ -814,14 +843,16 @@ class CalorieRepository(context: Context) {
         val includedCalendarDays = window.includedCalendarDays
         val nonSkippedDays = (includedCalendarDays - skippedDays).coerceAtLeast(0)
         val averages = nutrients.associate { nutrient ->
-            nutrient.id to if (nonSkippedDays > 0) {
-                (totals[nutrient.id] ?: 0.0) / nonSkippedDays
-            } else {
-                0.0
-            }
+            nutrient.id to averageAcrossDays(totals[nutrient.id] ?: 0.0, nonSkippedDays)
         }
-        val averageCaloriesUsed = if (nonSkippedDays > 0) totalCaloriesUsed / nonSkippedDays else 0.0
-        val averageCalorieDifference = (averages[1L] ?: 0.0) - averageCaloriesUsed
+        val knownUseDays = caloriesUsedStats.first
+        val totalCaloriesUsed = caloriesUsedStats.second
+        val averageCaloriesUsed = averageKnownValue(totalCaloriesUsed, knownUseDays)
+        val averageCalorieDifference = calculateAverageCalorieDifference(
+            totalCaloriesEatenOnKnownUseDays = totalCaloriesEatenOnKnownUseDays,
+            totalCaloriesUsed = totalCaloriesUsed,
+            knownUseDays = knownUseDays
+        )
 
         return MonthlyAverageSummary(
             monthStart = startLocalDate,
@@ -2877,10 +2908,10 @@ fun NutrientLine(
 }
 
 @Composable
-fun SummaryLine(label: String, value: Double, unit: String) {
+fun SummaryLine(label: String, value: Double?, unit: String) {
     Row(Modifier.fillMaxWidth()) {
         Text(label, modifier = Modifier.weight(1f))
-        Text("${formatNumber(value)} $unit")
+        Text(value?.let { "${formatNumber(it)} $unit" } ?: "Unavailable")
     }
 }
 
