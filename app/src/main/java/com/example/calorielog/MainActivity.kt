@@ -107,7 +107,9 @@ data class MonthlyAverageSummary(
     val nonSkippedDays: Int,
     val averages: Map<Long, Double>,
     val averageCaloriesUsed: Double?,
-    val averageCalorieDifference: Double?
+    val averageCalorieDifference: Double?,
+    val totalCalorieDifference: Double?,
+    val elapsedCalendarDays: Int
 )
 
 fun averageAcrossDays(total: Double, dayCount: Int): Double =
@@ -124,6 +126,23 @@ fun calculateAverageCalorieDifference(
     totalCaloriesEatenOnKnownUseDays - totalCaloriesUsed,
     knownUseDays
 )
+
+fun calculateTargetEquivalents(totalCalorieDifference: Double?, targetCalorieDeficit: Double): Double? =
+    if (totalCalorieDifference != null && targetCalorieDeficit > 0.0) {
+        -totalCalorieDifference / targetCalorieDeficit
+    } else {
+        null
+    }
+
+fun elapsedCalendarDays(monthStart: LocalDate, today: LocalDate): Int {
+    val month = monthStart.withDayOfMonth(1)
+    val currentMonth = today.withDayOfMonth(1)
+    return when {
+        month.isBefore(currentMonth) -> month.lengthOfMonth()
+        month == currentMonth -> (today.dayOfMonth - 1).coerceAtLeast(0)
+        else -> 0
+    }
+}
 
 data class NutrientSourceContribution(
     val sourceName: String,
@@ -323,7 +342,8 @@ class CalorieRepository(context: Context) {
     private data class MonthlySummaryWindow(
         val startLocalDate: LocalDate,
         val endLocalDate: LocalDate,
-        val includedCalendarDays: Int
+        val includedCalendarDays: Int,
+        val elapsedCalendarDays: Int
     )
 
     private fun getMonthlySummaryWindow(monthStart: LocalDate): MonthlySummaryWindow {
@@ -343,7 +363,8 @@ class CalorieRepository(context: Context) {
         return MonthlySummaryWindow(
             startLocalDate = startLocalDate,
             endLocalDate = endLocalDate,
-            includedCalendarDays = includedCalendarDays
+            includedCalendarDays = includedCalendarDays,
+            elapsedCalendarDays = elapsedCalendarDays(startLocalDate, today)
         )
     }
 
@@ -783,7 +804,9 @@ class CalorieRepository(context: Context) {
                 nonSkippedDays = 0,
                 averages = zeroAverages,
                 averageCaloriesUsed = null,
-                averageCalorieDifference = null
+                averageCalorieDifference = null,
+                totalCalorieDifference = null,
+                elapsedCalendarDays = window.elapsedCalendarDays
             )
         }
 
@@ -853,6 +876,11 @@ class CalorieRepository(context: Context) {
             totalCaloriesUsed = totalCaloriesUsed,
             knownUseDays = knownUseDays
         )
+        val totalCalorieDifference = if (knownUseDays > 0) {
+            totalCaloriesEatenOnKnownUseDays - totalCaloriesUsed
+        } else {
+            null
+        }
 
         return MonthlyAverageSummary(
             monthStart = startLocalDate,
@@ -861,7 +889,9 @@ class CalorieRepository(context: Context) {
             nonSkippedDays = nonSkippedDays,
             averages = averages,
             averageCaloriesUsed = averageCaloriesUsed,
-            averageCalorieDifference = averageCalorieDifference
+            averageCalorieDifference = averageCalorieDifference,
+            totalCalorieDifference = totalCalorieDifference,
+            elapsedCalendarDays = window.elapsedCalendarDays
         )
     }
 
@@ -1123,6 +1153,8 @@ private val defaultThemePreset = ThemePreset.CalmLavender
 private const val SETTINGS_PREFS_NAME = "calorie_log_settings"
 private const val THEME_PRESET_PREFS_KEY = "theme_preset"
 private const val SHOW_BACK_BUTTONS_PREFS_KEY = "show_back_buttons"
+const val TARGET_CALORIE_DEFICIT_PREFS_KEY = "target_calorie_deficit"
+const val DEFAULT_TARGET_CALORIE_DEFICIT = 500.0
 
 private fun ThemePreset.displayName(): String = when (this) {
     ThemePreset.CalmLavender -> "Calm lavender"
@@ -1157,6 +1189,26 @@ private fun saveShowBackButtons(context: Context, show: Boolean) {
         .getSharedPreferences(SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
         .edit()
         .putBoolean(SHOW_BACK_BUTTONS_PREFS_KEY, show)
+        .apply()
+}
+
+fun parseTargetCalorieDeficit(value: String?): Double =
+    value?.let(::parseDouble)?.takeIf { it > 0.0 } ?: DEFAULT_TARGET_CALORIE_DEFICIT
+
+private fun loadTargetCalorieDeficit(context: Context): Double {
+    return parseTargetCalorieDeficit(
+        context
+            .getSharedPreferences(SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(TARGET_CALORIE_DEFICIT_PREFS_KEY, null)
+    )
+}
+
+private fun saveTargetCalorieDeficit(context: Context, target: Double) {
+    if (target <= 0.0) return
+    context
+        .getSharedPreferences(SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(TARGET_CALORIE_DEFICIT_PREFS_KEY, target.toString())
         .apply()
 }
 
@@ -1710,6 +1762,7 @@ fun CalorieLogApp(repository: CalorieRepository) {
     var selectedSummaryMonth by remember { mutableStateOf(LocalDate.now().withDayOfMonth(1)) }
     var selectedThemePreset by remember { mutableStateOf(loadSavedThemePreset(context)) }
     var showBackButtons by remember { mutableStateOf(loadShowBackButtons(context)) }
+    var targetCalorieDeficit by remember { mutableStateOf(loadTargetCalorieDeficit(context)) }
     val navigateBack: () -> Unit = {
         screen = when (screen) {
             Screen.Today -> Screen.Today
@@ -1745,6 +1798,7 @@ fun CalorieLogApp(repository: CalorieRepository) {
                         selectedSummaryMonth = selectedSummaryMonth,
                         selectedThemePreset = selectedThemePreset,
                         showBackButtons = showBackButtons,
+                        targetCalorieDeficit = targetCalorieDeficit,
                         refresh = refresh,
                         onPreviousDay = { selectedDate = selectedDate.minusDays(1) },
                         onNextDay = { selectedDate = selectedDate.plusDays(1) },
@@ -1768,6 +1822,10 @@ fun CalorieLogApp(repository: CalorieRepository) {
                         onShowBackButtonsChanged = { show ->
                             showBackButtons = show
                             saveShowBackButtons(context, show)
+                        },
+                        onTargetCalorieDeficitChanged = { target ->
+                            targetCalorieDeficit = target
+                            saveTargetCalorieDeficit(context, target)
                         },
                         onEditEntry = { entry ->
                             selectedDailyEntryId = entry.id
@@ -1888,6 +1946,7 @@ fun TodayScreen(
     selectedSummaryMonth: LocalDate,
     selectedThemePreset: ThemePreset,
     showBackButtons: Boolean,
+    targetCalorieDeficit: Double,
     refresh: Int,
     onPreviousDay: () -> Unit,
     onNextDay: () -> Unit,
@@ -1903,6 +1962,7 @@ fun TodayScreen(
     onFoodDb: () -> Unit,
     onThemeSelected: (ThemePreset) -> Unit,
     onShowBackButtonsChanged: (Boolean) -> Unit,
+    onTargetCalorieDeficitChanged: (Double) -> Unit,
     onEditEntry: (DailyEntry) -> Unit,
     onChanged: () -> Unit
 ) {
@@ -1923,6 +1983,10 @@ fun TodayScreen(
         mutableStateOf<NutrientContributionDialogState?>(null)
     }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    val targetEquivalents = calculateTargetEquivalents(
+        totalCalorieDifference = monthlySummary.totalCalorieDifference,
+        targetCalorieDeficit = targetCalorieDeficit
+    )
 
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         Header("Calorie Log", dateString)
@@ -2062,6 +2126,16 @@ fun TodayScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         SummaryLine("Calories used", monthlySummary.averageCaloriesUsed, "kcal")
                         SummaryLine("Calorie difference", monthlySummary.averageCalorieDifference, "kcal")
+                        Row(Modifier.fillMaxWidth()) {
+                            Text(
+                                "Deficit eq. (" + formatNumber(targetCalorieDeficit) + " kcal):",
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                (targetEquivalents?.let { formatTargetEquivalent(it) } ?: "Unavailable") +
+                                    " / " + monthlySummary.elapsedCalendarDays
+                            )
+                        }
                     }
                 }
             }
@@ -2104,6 +2178,8 @@ fun TodayScreen(
                 onThemeSelected = onThemeSelected,
                 showBackButtons = showBackButtons,
                 onShowBackButtonsChanged = onShowBackButtonsChanged,
+                targetCalorieDeficit = targetCalorieDeficit,
+                onTargetCalorieDeficitChanged = onTargetCalorieDeficitChanged,
                 onDismiss = { showSettingsDialog = false }
             )
         }
@@ -2130,9 +2206,14 @@ fun SettingsDialog(
     selectedThemePreset: ThemePreset,
     onThemeSelected: (ThemePreset) -> Unit,
     showBackButtons: Boolean,
+    targetCalorieDeficit: Double,
     onShowBackButtonsChanged: (Boolean) -> Unit,
+    onTargetCalorieDeficitChanged: (Double) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var targetText by remember(targetCalorieDeficit) { mutableStateOf(formatInputNumber(targetCalorieDeficit)) }
+    var targetError by remember { mutableStateOf<String?>(null) }
+
     AppAlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -2185,7 +2266,27 @@ fun SettingsDialog(
                             onCheckedChange = onShowBackButtonsChanged
                         )
                     }
+                    AppOutlinedTextField(
+                        value = targetText,
+                        onValueChange = { value ->
+                            targetText = value
+                            val target = parseDouble(value)?.takeIf { it > 0.0 }
+                            if (target == null) {
+                                targetError = "Enter a positive target calorie deficit."
+                            } else {
+                                targetError = null
+                                onTargetCalorieDeficitChanged(target)
+                            }
+                        },
+                        label = { Text("Target calorie deficit per day (kcal)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (targetError != null) {
+                        AppSupportingMessage(text = targetError!!, isError = true)
+                    }
                 }
+
             }
         },
         confirmButton = {
@@ -3068,6 +3169,13 @@ fun formatNumber(value: Double): String {
         "%.1f".format(value)
     }
 }
+
+fun formatTargetEquivalent(value: Double): String = "%.1f".format(Locale.US, value)
+
+fun formatTargetEquivalentsLine(targetCalorieDeficit: Double, equivalents: Double?, elapsedCalendarDays: Int): String =
+    "Deficit eq. (" + formatNumber(targetCalorieDeficit) + " kcal): " +
+        (equivalents?.let { formatTargetEquivalent(it) } ?: "Unavailable") +
+        " / " + elapsedCalendarDays
 
 fun formatInputNumber(value: Double?): String {
     if (value == null) return ""
