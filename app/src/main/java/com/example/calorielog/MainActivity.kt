@@ -79,10 +79,29 @@ data class Nutrient(
     val sortOrder: Int
 )
 
+const val FOOD_DATABASE_VERSION = 106
+
+enum class FoodItemType(val databaseValue: String, val displayLabel: String) {
+    FOOD("food", "Food"),
+    BEVERAGE("beverage", "Beverage");
+
+    companion object {
+        fun fromDatabaseValue(value: String?): FoodItemType =
+            values().firstOrNull { it.databaseValue == value?.trim()?.lowercase() } ?: FOOD
+    }
+}
+
+fun filterFoodItemsByType(items: List<FoodItem>, type: FoodItemType): List<FoodItem> =
+    items.filter { it.type == type }
+
+fun foodDatabaseCsvHeader(nutrients: List<Nutrient>): List<String> =
+    listOf("id", "name", "unit", "type") + nutrients.map { csvHeaderForNutrient(it.name) }
+
 data class FoodItem(
     val id: Long,
     val name: String,
-    val defaultUnit: String
+    val defaultUnit: String,
+    val type: FoodItemType = FoodItemType.FOOD
 )
 
 data class DailyEntry(
@@ -165,7 +184,7 @@ data class FoodImportResult(
 
 // ---------- Local SQLite database ----------
 
-class CalorieDbHelper(context: Context) : SQLiteOpenHelper(context, "calorie_log.db", null, 105) {
+class CalorieDbHelper(context: Context) : SQLiteOpenHelper(context, "calorie_log.db", null, FOOD_DATABASE_VERSION) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -182,7 +201,8 @@ class CalorieDbHelper(context: Context) : SQLiteOpenHelper(context, "calorie_log
             CREATE TABLE food_items (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
-                default_unit TEXT NOT NULL
+                default_unit TEXT NOT NULL,
+                item_type TEXT NOT NULL DEFAULT 'food'
             )
             """.trimIndent()
         )
@@ -236,6 +256,9 @@ class CalorieDbHelper(context: Context) : SQLiteOpenHelper(context, "calorie_log
         }
         if (!columnExists(db, "daily_log_entries", "created_at")) {
             db.execSQL("ALTER TABLE daily_log_entries ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion < 106 && !columnExists(db, "food_items", "item_type")) {
+            db.execSQL("ALTER TABLE food_items ADD COLUMN item_type TEXT NOT NULL DEFAULT 'food'")
         }
         ensureSkippedDaysTable(db)
         ensureDayEnergyTable(db)
@@ -393,13 +416,13 @@ class CalorieRepository(context: Context) {
     fun getFoodItems(): List<FoodItem> {
         val db = helper.readableDatabase
         val cursor = db.rawQuery(
-            "SELECT id, name, default_unit FROM food_items ORDER BY name COLLATE NOCASE",
+            "SELECT id, name, default_unit, item_type FROM food_items ORDER BY name COLLATE NOCASE",
             emptyArray()
         )
         val result = mutableListOf<FoodItem>()
         cursor.use {
             while (it.moveToNext()) {
-                result.add(FoodItem(it.getLong(0), it.getString(1), it.getString(2)))
+                result.add(FoodItem(it.getLong(0), it.getString(1), it.getString(2), FoodItemType.fromDatabaseValue(it.getString(3))))
             }
         }
         return result
@@ -408,25 +431,26 @@ class CalorieRepository(context: Context) {
     fun getFoodItem(foodItemId: Long): FoodItem? {
         val db = helper.readableDatabase
         val cursor = db.rawQuery(
-            "SELECT id, name, default_unit FROM food_items WHERE id = ?",
+            "SELECT id, name, default_unit, item_type FROM food_items WHERE id = ?",
             arrayOf(foodItemId.toString())
         )
         cursor.use {
             return if (it.moveToNext()) {
-                FoodItem(it.getLong(0), it.getString(1), it.getString(2))
+                FoodItem(it.getLong(0), it.getString(1), it.getString(2), FoodItemType.fromDatabaseValue(it.getString(3)))
             } else {
                 null
             }
         }
     }
 
-    fun addFoodItem(name: String, defaultUnit: String, nutrientAmounts: Map<Long, Double>) {
+    fun addFoodItem(name: String, defaultUnit: String, nutrientAmounts: Map<Long, Double>, type: FoodItemType = FoodItemType.FOOD) {
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
             val foodId = db.insert("food_items", null, ContentValues().apply {
                 put("name", name.trim())
                 put("default_unit", defaultUnit.trim())
+                put("item_type", type.databaseValue)
             })
             nutrientAmounts.forEach { (nutrientId, amount) ->
                 db.insert("food_nutrients", null, ContentValues().apply {
@@ -441,13 +465,14 @@ class CalorieRepository(context: Context) {
         }
     }
 
-    fun updateFoodItem(foodItemId: Long, name: String, defaultUnit: String, nutrientAmounts: Map<Long, Double>) {
+    fun updateFoodItem(foodItemId: Long, name: String, defaultUnit: String, nutrientAmounts: Map<Long, Double>, type: FoodItemType = FoodItemType.FOOD) {
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
             db.update("food_items", ContentValues().apply {
                 put("name", name.trim())
                 put("default_unit", defaultUnit.trim())
+                put("item_type", type.databaseValue)
             }, "id = ?", arrayOf(foodItemId.toString()))
 
             db.delete("food_nutrients", "food_item_id = ?", arrayOf(foodItemId.toString()))
@@ -899,12 +924,12 @@ class CalorieRepository(context: Context) {
         val nutrients = getNutrients()
         // The stable id is important: it lets a CSV import update an existing item
         // even if you changed the name or the unit in Linux.
-        val header = listOf("id", "name", "unit") + nutrients.map { csvHeaderForNutrient(it.name) }
+        val header = foodDatabaseCsvHeader(nutrients)
         val lines = mutableListOf(header.joinToString(",") { csvEscape(it) })
 
         getFoodItems().forEach { food ->
             val amounts = getFoodNutrients(food.id)
-            val row = mutableListOf(food.id.toString(), food.name, food.defaultUnit)
+            val row = mutableListOf(food.id.toString(), food.name, food.defaultUnit, food.type.databaseValue)
             nutrients.forEach { nutrient ->
                 row.add(formatCsvNumber(amounts[nutrient.id] ?: 0.0))
             }
@@ -925,6 +950,7 @@ class CalorieRepository(context: Context) {
         if (!headerMap.containsKey("unit") && !headerMap.containsKey("defaultunit")) headerMap["unit"] = 1
 
         val idIndex = headerMap["id"]
+        val typeIndex = headerMap["type"]
         val nameIndex = headerMap["name"] ?: 0
         val unitIndex = headerMap["unit"] ?: headerMap["defaultunit"] ?: 1
         val nutrients = getNutrients()
@@ -933,6 +959,7 @@ class CalorieRepository(context: Context) {
             val csvId: Long?,
             val name: String,
             val unit: String,
+            val type: FoodItemType,
             val amounts: Map<Long, Double>
         )
 
@@ -948,6 +975,7 @@ class CalorieRepository(context: Context) {
                 return@forEachIndexed
             }
             val unit = row.getOrNull(unitIndex)?.trim().orEmpty().ifBlank { "unit" }
+            val type = FoodItemType.fromDatabaseValue(typeIndex?.let { row.getOrNull(it) })
             val csvId = idIndex?.let { idx -> row.getOrNull(idx)?.trim()?.toLongOrNull() }
 
             val amounts = nutrients.associate { nutrient ->
@@ -962,7 +990,7 @@ class CalorieRepository(context: Context) {
                 }
                 nutrient.id to (value ?: 0.0)
             }
-            parsedRows.add(ParsedFoodRow(csvId, name, unit, amounts))
+            parsedRows.add(ParsedFoodRow(csvId, name, unit, type, amounts))
         }
 
         val db = helper.writableDatabase
@@ -976,6 +1004,7 @@ class CalorieRepository(context: Context) {
                     if (row.csvId != null && row.csvId > 0L) put("id", row.csvId)
                     put("name", row.name)
                     put("default_unit", row.unit)
+                    put("item_type", row.type.databaseValue)
                 })
                 row.amounts.forEach { (nutrientId, amount) ->
                     db.insert("food_nutrients", null, ContentValues().apply {
@@ -1128,6 +1157,7 @@ class MainActivity : ComponentActivity() {
 enum class Screen {
     Today,
     AddFoodToDay,
+    AddBeveragesToDay,
     AddIndividualMeal,
     FoodDatabase,
     AddFoodItem,
@@ -1136,6 +1166,18 @@ enum class Screen {
     SkipDay,
     CaloriesUsed
 }
+
+
+fun screenAfterBack(screen: Screen): Screen = when (screen) {
+    Screen.Today -> Screen.Today
+    Screen.FoodDatabase -> Screen.Today
+    Screen.AddFoodItem, Screen.EditFoodItem -> Screen.FoodDatabase
+    Screen.AddFoodToDay, Screen.AddBeveragesToDay, Screen.AddIndividualMeal,
+    Screen.SkipDay, Screen.CaloriesUsed, Screen.EditDailyEntry -> Screen.Today
+}
+
+fun addDatabaseItemTitle(itemType: FoodItemType): String =
+    if (itemType == FoodItemType.BEVERAGE) "Add Beverages" else "Add Food"
 
 enum class ThemePreset {
     CalmLavender,
@@ -1763,19 +1805,7 @@ fun CalorieLogApp(repository: CalorieRepository) {
     var selectedThemePreset by remember { mutableStateOf(loadSavedThemePreset(context)) }
     var showBackButtons by remember { mutableStateOf(loadShowBackButtons(context)) }
     var targetCalorieDeficit by remember { mutableStateOf(loadTargetCalorieDeficit(context)) }
-    val navigateBack: () -> Unit = {
-        screen = when (screen) {
-            Screen.Today -> Screen.Today
-            Screen.FoodDatabase -> Screen.Today
-            Screen.AddFoodItem,
-            Screen.EditFoodItem -> Screen.FoodDatabase
-            Screen.AddFoodToDay,
-            Screen.AddIndividualMeal,
-            Screen.SkipDay,
-            Screen.CaloriesUsed,
-            Screen.EditDailyEntry -> Screen.Today
-        }
-    }
+    val navigateBack: () -> Unit = { screen = screenAfterBack(screen) }
 
     BackHandler(enabled = screen != Screen.Today, onBack = navigateBack)
 
@@ -1807,6 +1837,7 @@ fun CalorieLogApp(repository: CalorieRepository) {
                         onNextSummaryMonth = { selectedSummaryMonth = selectedSummaryMonth.plusMonths(1).withDayOfMonth(1) },
                         onSummaryMonthOfSelectedDay = { selectedSummaryMonth = selectedDate.withDayOfMonth(1) },
                         onAddFood = { screen = Screen.AddFoodToDay },
+                        onAddBeverages = { screen = Screen.AddBeveragesToDay },
                         onAddMeal = { screen = Screen.AddIndividualMeal },
                         onSkipDay = { screen = Screen.SkipDay },
                         onCaloriesUsed = { screen = Screen.CaloriesUsed },
@@ -1833,9 +1864,21 @@ fun CalorieLogApp(repository: CalorieRepository) {
                         },
                         onChanged = { refresh++ }
                     )
-                    Screen.AddFoodToDay -> AddFoodToDayScreen(
+                    Screen.AddFoodToDay -> AddDatabaseItemScreen(
                         repository = repository,
                         date = selectedDate.toString(),
+                        itemType = FoodItemType.FOOD,
+                        onBack = navigateBack,
+                        showBackButtons = showBackButtons,
+                        onSaved = {
+                            refresh++
+                            screen = Screen.Today
+                        }
+                    )
+                    Screen.AddBeveragesToDay -> AddDatabaseItemScreen(
+                        repository = repository,
+                        date = selectedDate.toString(),
+                        itemType = FoodItemType.BEVERAGE,
                         onBack = navigateBack,
                         showBackButtons = showBackButtons,
                         onSaved = {
@@ -1955,6 +1998,7 @@ fun TodayScreen(
     onNextSummaryMonth: () -> Unit,
     onSummaryMonthOfSelectedDay: () -> Unit,
     onAddFood: () -> Unit,
+    onAddBeverages: () -> Unit,
     onAddMeal: () -> Unit,
     onSkipDay: () -> Unit,
     onCaloriesUsed: () -> Unit,
@@ -2011,6 +2055,7 @@ fun TodayScreen(
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AppButton(onClick = onAddFood) { Text("Add food") }
+            AppButton(onClick = onAddBeverages) { Text("Add beverages") }
             AppButton(onClick = onAddMeal) { Text("Add meal") }
         }
         Spacer(Modifier.height(8.dp))
@@ -2405,26 +2450,45 @@ fun SkipDayScreen(
 }
 
 @Composable
-fun AddFoodToDayScreen(
+fun FoodTypeSelector(
+    selectedType: FoodItemType,
+    onTypeSelected: (FoodItemType) -> Unit
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FoodItemType.values().forEach { type ->
+            val label = if (type == FoodItemType.BEVERAGE) "Beverages" else "Food"
+            if (type == selectedType) {
+                AppButton(onClick = { onTypeSelected(type) }) { Text(label) }
+            } else {
+                AppSecondaryButton(onClick = { onTypeSelected(type) }) { Text(label) }
+            }
+        }
+    }
+}
+
+@Composable
+fun AddDatabaseItemScreen(
     repository: CalorieRepository,
     date: String,
+    itemType: FoodItemType,
     onBack: () -> Unit,
     showBackButtons: Boolean,
     onSaved: () -> Unit
 ) {
     val foodItems = remember { repository.getFoodItems() }
+    val visibleFoodItems = filterFoodItemsByType(foodItems, itemType)
     var quantityText by remember { mutableStateOf("1") }
     var error by remember { mutableStateOf<String?>(null) }
 
     AppFormScreen(
-        title = "Add food",
+        title = addDatabaseItemTitle(itemType),
         subtitle = "For $date",
         onBack = onBack,
         showBackButtons = showBackButtons
     ) {
-        if (foodItems.isEmpty()) {
+        if (visibleFoodItems.isEmpty()) {
             AppFormSection(title = "Available items") {
-                Text("No food items yet. Add some in the food database first.")
+                Text("No items in this category yet. Add some in the food database first.")
             }
             return@AppFormScreen
         }
@@ -2444,10 +2508,10 @@ fun AddFoodToDayScreen(
 
         AppFormSection(
             title = "Available items",
-            subtitle = "${foodItems.size} item(s)"
+            subtitle = visibleFoodItems.size.toString() + " item(s)"
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                foodItems.forEach { food ->
+                visibleFoodItems.forEach { food ->
                     AppListItemCard(modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.weight(1f)) {
                             Text(food.name, fontWeight = FontWeight.Bold)
@@ -2694,6 +2758,8 @@ fun FoodDatabaseScreen(
 ) {
     val context = LocalContext.current
     val foodItems = remember(refresh) { repository.getFoodItems() }
+    var selectedType by remember { mutableStateOf(FoodItemType.FOOD) }
+    val visibleFoodItems = filterFoodItemsByType(foodItems, selectedType)
     var message by remember { mutableStateOf<String?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -2742,22 +2808,24 @@ fun FoodDatabaseScreen(
             AppSecondaryButton(onClick = { exportLauncher.launch("food-db.csv") }) { Text("Export CSV") }
             AppSecondaryButton(onClick = { importLauncher.launch(arrayOf("text/*", "text/csv", "application/csv", "application/vnd.ms-excel", "*/*")) }) { Text("Import CSV") }
         }
+        Spacer(Modifier.height(8.dp))
+        FoodTypeSelector(selectedType = selectedType, onTypeSelected = { selectedType = it })
         if (message != null) {
             Spacer(Modifier.height(8.dp))
             Text(message!!, style = MaterialTheme.typography.bodySmall)
         }
         Spacer(Modifier.height(12.dp))
 
-        if (foodItems.isEmpty()) {
-            Text("No food items yet.")
+        if (visibleFoodItems.isEmpty()) {
+            Text("No items in this category yet.")
         } else {
             AppSectionCard(
                 title = "Items",
                 modifier = Modifier.fillMaxWidth(),
-                subtitle = "${foodItems.size} item(s)"
+                subtitle = visibleFoodItems.size.toString() + " item(s)"
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    foodItems.forEach { item ->
+                    visibleFoodItems.forEach { item ->
                         AppListItemCard(modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.weight(1f)) {
                                 Text(item.name, fontWeight = FontWeight.Bold)
@@ -2786,6 +2854,7 @@ fun AddFoodItemScreen(
     val nutrients = remember { repository.getNutrients() }
     var name by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf("1 piece") }
+    var itemType by remember { mutableStateOf(FoodItemType.FOOD) }
     var pasteText by remember { mutableStateOf("") }
     val fields = remember {
         nutrients.associate { nutrient ->
@@ -2813,6 +2882,7 @@ fun AddFoodItemScreen(
                 label = { Text("Default unit") },
                 modifier = Modifier.fillMaxWidth()
             )
+            FoodTypeSelector(selectedType = itemType, onTypeSelected = { itemType = it })
         }
 
         AppFormSection(
@@ -2855,7 +2925,7 @@ fun AddFoodItemScreen(
                 val amounts = nutrients.associate { nutrient ->
                     nutrient.id to (parseDouble(fields[nutrient.id]!!.value) ?: 0.0)
                 }
-                repository.addFoodItem(name, unit.ifBlank { "unit" }, amounts)
+                repository.addFoodItem(name, unit.ifBlank { "unit" }, amounts, itemType)
                 onSaved()
             }
         }) { Text("Save food item") }
@@ -2894,6 +2964,7 @@ fun EditFoodItemScreen(
 
     var name by remember(foodItemId) { mutableStateOf(foodItem.name) }
     var unit by remember(foodItemId) { mutableStateOf(foodItem.defaultUnit) }
+    var itemType by remember(foodItemId) { mutableStateOf(foodItem.type) }
     var pasteText by remember(foodItemId) { mutableStateOf("") }
     val fields = remember(foodItemId) {
         nutrients.associate { nutrient ->
@@ -2923,6 +2994,7 @@ fun EditFoodItemScreen(
                 label = { Text("Default unit") },
                 modifier = Modifier.fillMaxWidth()
             )
+            FoodTypeSelector(selectedType = itemType, onTypeSelected = { itemType = it })
         }
 
         AppFormSection(
@@ -2965,7 +3037,7 @@ fun EditFoodItemScreen(
                 val amounts = nutrients.associate { nutrient ->
                     nutrient.id to (parseDouble(fields[nutrient.id]!!.value) ?: 0.0)
                 }
-                repository.updateFoodItem(foodItemId, name, unit.ifBlank { "unit" }, amounts)
+                repository.updateFoodItem(foodItemId, name, unit.ifBlank { "unit" }, amounts, itemType)
                 onSaved()
             }
         }) { Text("Save changes") }
