@@ -13,3 +13,33 @@
 .externalNativeBuild
 .cxx
 local.properties
+.kotlin
+
+# Local recovery copies and generated build output
+.recovery-backups/
+**/build/
+
+# Signing credentials and private keys
+*.jks
+*.keystore
+*.p12
+*.pfx
+key.properties
+keystore.properties
+
+# Temporary files
+*.tmp
+*.temp
+*.swp
+*.bak
+
+# Application databases and user data exports
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlitedb
+*.realm
+*.backup
+*.backup-*

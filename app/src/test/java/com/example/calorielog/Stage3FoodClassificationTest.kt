@@ -59,4 +59,18 @@ class Stage3FoodClassificationTest {
         assertEquals(220.0, nutrients[1L])
         assertEquals(3.0, nutrients[16L])
     }
+
+    @Test
+    fun foodDetailsPopupStatesTheStoredReferenceBasis() {
+        assertEquals("Per 1 piece", foodItemDetailsSubtitle(FoodItem(1L, "Egg", "1 piece")))
+        assertEquals("Per 100g", foodItemDetailsSubtitle(FoodItem(2L, "Rice", "100 g")))
+    }
+
+    @Test
+    fun globalNameNormalizationFindsOnlyExactCaseAndWhitespaceDuplicates() {
+        assertEquals(
+            listOf("egg", "knekkebrød"),
+            duplicateNormalizedFoodNames(listOf(" Egg ", "egg", "knekkebrød", "KNEKKEBRØD", "Boiled Egg"))
+        )
+    }
 }

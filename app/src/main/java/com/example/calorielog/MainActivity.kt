@@ -2,18 +2,26 @@ package com.example.calorielog
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.graphics.Paint
+import android.app.DatePickerDialog
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.app.Activity
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -25,8 +33,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -37,6 +45,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CardElevation
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -51,24 +60,48 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.shape.RoundedCornerShape
 import java.time.LocalDate
 import java.io.OutputStreamWriter
+import java.io.File
 import java.util.Locale
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // ---------- Data model ----------
 
@@ -80,6 +113,8 @@ data class Nutrient(
 )
 
 const val FOOD_DATABASE_VERSION = 106
+const val OMEGA_3_NUTRIENT_ID = 9L
+const val OMEGA_3_DAILY_REFERENCE_GRAMS = 1.5
 
 enum class FoodItemType(val databaseValue: String, val displayLabel: String) {
     FOOD("food", "Food"),
@@ -93,6 +128,14 @@ enum class FoodItemType(val databaseValue: String, val displayLabel: String) {
 
 fun filterFoodItemsByType(items: List<FoodItem>, type: FoodItemType): List<FoodItem> =
     items.filter { it.type == type }
+
+fun normalizeFoodDatabaseName(name: String): String = name.trim().lowercase(Locale.ROOT)
+
+fun duplicateNormalizedFoodNames(names: Iterable<String>): List<String> =
+    names.groupBy(::normalizeFoodDatabaseName)
+        .filterValues { it.size > 1 }
+        .keys
+        .sorted()
 
 fun foodDatabaseCsvHeader(nutrients: List<Nutrient>): List<String> =
     listOf("id", "name", "unit", "type") + nutrients.map { csvHeaderForNutrient(it.name) }
@@ -114,6 +157,11 @@ data class DailyEntry(
     val nutrients: Map<Long, Double>
 )
 
+data class PendingDatabaseCopy(
+    val entry: DailyEntry,
+    val type: FoodItemType
+)
+
 data class SkippedDay(
     val date: String,
     val comment: String
@@ -123,13 +171,29 @@ data class MonthlyAverageSummary(
     val monthStart: LocalDate,
     val includedCalendarDays: Int,
     val skippedDays: Int,
-    val nonSkippedDays: Int,
+    val observedIntakeDays: Int,
     val averages: Map<Long, Double>,
+    val averageCaloriesConsumed: Double?,
     val averageCaloriesUsed: Double?,
     val averageCalorieDifference: Double?,
     val totalCalorieDifference: Double?,
     val elapsedCalendarDays: Int
 )
+
+data class DailyMetricSummary(
+    val date: LocalDate,
+    val hasIntakeEntries: Boolean,
+    val isSkipped: Boolean,
+    val isCompleted: Boolean,
+    val nutrientTotals: Map<Long, Double>?,
+    val caloriesUsed: Double?,
+    val calorieDifference: Double?,
+    val bodyFatEquivalentGrams: Double?,
+    val caloriesConsumed: Double? = null
+) {
+    val isObservedIntakeDay: Boolean
+        get() = isCompleted && hasIntakeEntries && !isSkipped
+}
 
 fun averageAcrossDays(total: Double, dayCount: Int): Double =
     if (dayCount > 0) total / dayCount else 0.0
@@ -146,12 +210,97 @@ fun calculateAverageCalorieDifference(
     knownUseDays
 )
 
-fun calculateTargetEquivalents(totalCalorieDifference: Double?, targetCalorieDeficit: Double): Double? =
-    if (totalCalorieDifference != null && targetCalorieDeficit > 0.0) {
-        -totalCalorieDifference / targetCalorieDeficit
-    } else {
-        null
+const val KCAL_PER_GRAM_BODY_FAT = 7.7
+
+fun calculateBodyFatEquivalentGrams(totalCalorieDifference: Double?): Double? =
+    totalCalorieDifference?.div(KCAL_PER_GRAM_BODY_FAT)
+
+fun buildMonthlyDailySeries(
+    monthStart: LocalDate,
+    today: LocalDate,
+    nutrients: List<Nutrient>,
+    intakeDates: Set<LocalDate>,
+    nutrientTotalsByDate: Map<LocalDate, Map<Long, Double>>,
+    skippedDates: Set<LocalDate>,
+    caloriesUsedByDate: Map<LocalDate, Double>
+): List<DailyMetricSummary> {
+    val start = monthStart.withDayOfMonth(1)
+    return (0 until start.lengthOfMonth()).map { offset ->
+        val date = start.plusDays(offset.toLong())
+        val hasIntakeEntries = date in intakeDates
+        val isSkipped = date in skippedDates
+        val isCompleted = date.isBefore(today)
+        val observed = isCompleted && hasIntakeEntries && !isSkipped
+        val isCompletedNonSkipped = isCompleted && !isSkipped
+        val totals = if (observed) {
+            nutrients.associate { nutrient ->
+                nutrient.id to (nutrientTotalsByDate[date]?.get(nutrient.id) ?: 0.0)
+            }
+        } else {
+            null
+        }
+        val caloriesConsumed = if (observed) nutrientTotalsByDate[date]?.get(1L) else null
+        val caloriesUsed = if (isCompletedNonSkipped) caloriesUsedByDate[date] else null
+        val calorieDifference = if (caloriesConsumed != null && caloriesUsed != null) {
+            caloriesConsumed - caloriesUsed
+        } else {
+            null
+        }
+        DailyMetricSummary(
+            date = date,
+            hasIntakeEntries = hasIntakeEntries,
+            isSkipped = isSkipped,
+            isCompleted = isCompleted,
+            nutrientTotals = totals,
+            caloriesConsumed = caloriesConsumed,
+            caloriesUsed = caloriesUsed,
+            calorieDifference = calorieDifference,
+            bodyFatEquivalentGrams = calculateBodyFatEquivalentGrams(calorieDifference)
+        )
     }
+}
+
+fun summarizeMonthlyDailySeries(
+    monthStart: LocalDate,
+    dailySeries: List<DailyMetricSummary>,
+    nutrients: List<Nutrient>,
+    includedCalendarDays: Int,
+    elapsedCalendarDays: Int
+): MonthlyAverageSummary {
+    val observedDays = dailySeries.filter { it.isObservedIntakeDay }
+    val validIntakeDays = observedDays.filter { it.caloriesConsumed != null }
+    val validUseDays = dailySeries.filter {
+        it.isCompleted && !it.isSkipped && it.caloriesUsed != null
+    }
+    val validCalorieDifferenceDays = dailySeries.filter {
+        it.isCompleted && !it.isSkipped &&
+            it.caloriesConsumed != null && it.caloriesUsed != null
+    }.mapNotNull { it.calorieDifference }
+    val totalCalorieDifference = validCalorieDifferenceDays.takeIf { it.isNotEmpty() }?.sum()
+    val totalCaloriesConsumed = validIntakeDays.sumOf { it.caloriesConsumed ?: 0.0 }
+    val totalCaloriesUsed = validUseDays.sumOf { it.caloriesUsed ?: 0.0 }
+    val averages = nutrients.associate { nutrient ->
+        nutrient.id to averageAcrossDays(
+            observedDays.sumOf { it.nutrientTotals?.get(nutrient.id) ?: 0.0 },
+            observedDays.size
+        )
+    }
+    return MonthlyAverageSummary(
+        monthStart = monthStart.withDayOfMonth(1),
+        includedCalendarDays = includedCalendarDays,
+        skippedDays = dailySeries.count { it.isCompleted && it.isSkipped },
+        observedIntakeDays = observedDays.size,
+        averages = averages,
+        averageCaloriesConsumed = averageKnownValue(totalCaloriesConsumed, validIntakeDays.size),
+        averageCaloriesUsed = averageKnownValue(totalCaloriesUsed, validUseDays.size),
+        averageCalorieDifference = averageKnownValue(
+            validCalorieDifferenceDays.sum(),
+            validCalorieDifferenceDays.size
+        ),
+        totalCalorieDifference = totalCalorieDifference,
+        elapsedCalendarDays = elapsedCalendarDays
+    )
+}
 
 fun elapsedCalendarDays(monthStart: LocalDate, today: LocalDate): Int {
     val month = monthStart.withDayOfMonth(1)
@@ -362,6 +511,24 @@ class CalorieDbHelper(context: Context) : SQLiteOpenHelper(context, "calorie_log
 class CalorieRepository(context: Context) {
     private val helper = CalorieDbHelper(context.applicationContext)
 
+    fun createConsistentDatabaseSnapshot(output: File) {
+        output.parentFile?.mkdirs()
+        if (output.exists()) output.delete()
+        val path = output.absolutePath.replace("'", "''")
+        try {
+            // execSQL eagerly executes VACUUM INTO. A rawQuery cursor is lazy on Android
+            // and closing it without reading could leave the destination file absent.
+            helper.readableDatabase.execSQL("VACUUM INTO '$path'")
+        } catch (error: Exception) {
+            throw IllegalStateException("Could not create the SQLite backup snapshot at ${output.absolutePath}.", error)
+        }
+        requireSnapshotFile(output)
+    }
+
+    fun closeDatabase() {
+        helper.close()
+    }
+
     private data class MonthlySummaryWindow(
         val startLocalDate: LocalDate,
         val endLocalDate: LocalDate,
@@ -427,6 +594,11 @@ class CalorieRepository(context: Context) {
         }
         return result
     }
+
+    fun findFoodItemWithNormalizedName(name: String, excludingId: Long? = null): FoodItem? =
+        getFoodItems().firstOrNull { item ->
+            item.id != excludingId && normalizeFoodDatabaseName(item.name) == normalizeFoodDatabaseName(name)
+        }
 
     fun getFoodItem(foodItemId: Long): FoodItem? {
         val db = helper.readableDatabase
@@ -526,6 +698,19 @@ class CalorieRepository(context: Context) {
             unit = foodItem.defaultUnit,
             sourceFoodItemId = foodItem.id,
             nutrients = scaledNutrients
+        )
+    }
+
+    fun copyDailyEntryToDate(entry: DailyEntry, date: String) {
+        val copy = entry.copy(date = date)
+        insertDailyEntry(
+            date = copy.date,
+            name = copy.name,
+            entryType = copy.entryType,
+            quantity = copy.quantity,
+            unit = copy.unit,
+            sourceFoodItemId = null,
+            nutrients = copy.nutrients
         )
     }
 
@@ -776,15 +961,19 @@ class CalorieRepository(context: Context) {
         val startDate = window.startLocalDate.toString()
         val endDate = window.endLocalDate.toString()
 
-        val skippedDays = db.rawQuery(
-            "SELECT COUNT(*) FROM skipped_days WHERE date >= ? AND date <= ?",
+        val observedIntakeDays = db.rawQuery(
+            """
+            SELECT COUNT(DISTINCT e.date)
+            FROM daily_log_entries e
+            LEFT JOIN skipped_days s ON s.date = e.date
+            WHERE e.date >= ? AND e.date <= ? AND s.date IS NULL
+            """.trimIndent(),
             arrayOf(startDate, endDate)
         ).use { cursor ->
             if (cursor.moveToFirst()) cursor.getInt(0) else 0
         }
 
-        val nonSkippedDays = (window.includedCalendarDays - skippedDays).coerceAtLeast(0)
-        if (nonSkippedDays <= 0) {
+        if (observedIntakeDays <= 0) {
             return emptyList()
         }
 
@@ -798,7 +987,7 @@ class CalorieRepository(context: Context) {
             GROUP BY e.name
             ORDER BY average_amount DESC, e.name COLLATE NOCASE ASC
             """.trimIndent(),
-            arrayOf(nonSkippedDays.toString(), startDate, endDate, nutrientId.toString())
+            arrayOf(observedIntakeDays.toString(), startDate, endDate, nutrientId.toString())
         )
         val result = mutableListOf<NutrientSourceContribution>()
         cursor.use {
@@ -814,108 +1003,79 @@ class CalorieRepository(context: Context) {
         return result
     }
 
-    fun getMonthlyAverageSummary(monthStart: LocalDate, nutrients: List<Nutrient>): MonthlyAverageSummary {
+    fun getMonthlyDailyMetrics(monthStart: LocalDate, nutrients: List<Nutrient>): List<DailyMetricSummary> {
         val db = helper.readableDatabase
-        val window = getMonthlySummaryWindow(monthStart)
-        val startLocalDate = window.startLocalDate
-        val endLocalDate = window.endLocalDate
-        val zeroAverages = nutrients.associate { it.id to 0.0 }
-
-        if (window.includedCalendarDays <= 0 || endLocalDate.isBefore(startLocalDate)) {
-            return MonthlyAverageSummary(
-                monthStart = startLocalDate,
-                includedCalendarDays = 0,
-                skippedDays = 0,
-                nonSkippedDays = 0,
-                averages = zeroAverages,
-                averageCaloriesUsed = null,
-                averageCalorieDifference = null,
-                totalCalorieDifference = null,
-                elapsedCalendarDays = window.elapsedCalendarDays
-            )
-        }
-
+        val startLocalDate = monthStart.withDayOfMonth(1)
+        val endLocalDate = startLocalDate.withDayOfMonth(startLocalDate.lengthOfMonth())
         val startDate = startLocalDate.toString()
         val endDate = endLocalDate.toString()
 
-        val skippedDays = db.rawQuery(
-            "SELECT COUNT(*) FROM skipped_days WHERE date >= ? AND date <= ?",
+        val intakeDates = mutableSetOf<LocalDate>()
+        db.rawQuery(
+            "SELECT date FROM daily_log_entries WHERE date >= ? AND date <= ? GROUP BY date",
             arrayOf(startDate, endDate)
         ).use { cursor ->
-            if (cursor.moveToFirst()) cursor.getInt(0) else 0
+            while (cursor.moveToNext()) {
+                intakeDates.add(LocalDate.parse(cursor.getString(0)))
+            }
         }
 
-        val totals = nutrients.associate { it.id to 0.0 }.toMutableMap()
+        val nutrientTotalsByDate = mutableMapOf<LocalDate, MutableMap<Long, Double>>()
         db.rawQuery(
             """
-            SELECT n.nutrient_id, SUM(n.amount)
+            SELECT e.date, n.nutrient_id, SUM(n.amount)
             FROM daily_log_entries e
             JOIN daily_log_nutrients n ON n.entry_id = e.id
-            LEFT JOIN skipped_days s ON s.date = e.date
-            WHERE e.date >= ? AND e.date <= ? AND s.date IS NULL
-            GROUP BY n.nutrient_id
+            WHERE e.date >= ? AND e.date <= ?
+            GROUP BY e.date, n.nutrient_id
             """.trimIndent(),
             arrayOf(startDate, endDate)
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                totals[cursor.getLong(0)] = cursor.getDouble(1)
+                val date = LocalDate.parse(cursor.getString(0))
+                nutrientTotalsByDate.getOrPut(date) { mutableMapOf() }[cursor.getLong(1)] = cursor.getDouble(2)
             }
         }
 
-        val caloriesUsedStats = db.rawQuery(
-            """
-            SELECT COUNT(*), COALESCE(SUM(d.calories_used), 0)
-            FROM day_energy d
-            LEFT JOIN skipped_days s ON s.date = d.date
-            WHERE d.date >= ? AND d.date <= ? AND s.date IS NULL
-            """.trimIndent(),
+        val skippedDates = mutableSetOf<LocalDate>()
+        db.rawQuery(
+            "SELECT date FROM skipped_days WHERE date >= ? AND date <= ?",
             arrayOf(startDate, endDate)
         ).use { cursor ->
-            if (cursor.moveToFirst()) cursor.getInt(0) to cursor.getDouble(1) else 0 to 0.0
+            while (cursor.moveToNext()) {
+                skippedDates.add(LocalDate.parse(cursor.getString(0)))
+            }
         }
 
-        val totalCaloriesEatenOnKnownUseDays = db.rawQuery(
-            """
-            SELECT COALESCE(SUM(n.amount), 0)
-            FROM daily_log_entries e
-            JOIN daily_log_nutrients n ON n.entry_id = e.id AND n.nutrient_id = 1
-            JOIN day_energy d ON d.date = e.date
-            LEFT JOIN skipped_days s ON s.date = e.date
-            WHERE e.date >= ? AND e.date <= ? AND s.date IS NULL
-            """.trimIndent(),
+        val caloriesUsedByDate = mutableMapOf<LocalDate, Double>()
+        db.rawQuery(
+            "SELECT date, calories_used FROM day_energy WHERE date >= ? AND date <= ?",
             arrayOf(startDate, endDate)
         ).use { cursor ->
-            if (cursor.moveToFirst()) cursor.getDouble(0) else 0.0
+            while (cursor.moveToNext()) {
+                caloriesUsedByDate[LocalDate.parse(cursor.getString(0))] = cursor.getDouble(1)
+            }
         }
 
-        val includedCalendarDays = window.includedCalendarDays
-        val nonSkippedDays = (includedCalendarDays - skippedDays).coerceAtLeast(0)
-        val averages = nutrients.associate { nutrient ->
-            nutrient.id to averageAcrossDays(totals[nutrient.id] ?: 0.0, nonSkippedDays)
-        }
-        val knownUseDays = caloriesUsedStats.first
-        val totalCaloriesUsed = caloriesUsedStats.second
-        val averageCaloriesUsed = averageKnownValue(totalCaloriesUsed, knownUseDays)
-        val averageCalorieDifference = calculateAverageCalorieDifference(
-            totalCaloriesEatenOnKnownUseDays = totalCaloriesEatenOnKnownUseDays,
-            totalCaloriesUsed = totalCaloriesUsed,
-            knownUseDays = knownUseDays
-        )
-        val totalCalorieDifference = if (knownUseDays > 0) {
-            totalCaloriesEatenOnKnownUseDays - totalCaloriesUsed
-        } else {
-            null
-        }
-
-        return MonthlyAverageSummary(
+        return buildMonthlyDailySeries(
             monthStart = startLocalDate,
-            includedCalendarDays = includedCalendarDays,
-            skippedDays = skippedDays,
-            nonSkippedDays = nonSkippedDays,
-            averages = averages,
-            averageCaloriesUsed = averageCaloriesUsed,
-            averageCalorieDifference = averageCalorieDifference,
-            totalCalorieDifference = totalCalorieDifference,
+            today = LocalDate.now(),
+            nutrients = nutrients,
+            intakeDates = intakeDates,
+            nutrientTotalsByDate = nutrientTotalsByDate,
+            skippedDates = skippedDates,
+            caloriesUsedByDate = caloriesUsedByDate
+        )
+    }
+
+    fun getMonthlyAverageSummary(monthStart: LocalDate, nutrients: List<Nutrient>): MonthlyAverageSummary {
+        val window = getMonthlySummaryWindow(monthStart)
+        val dailyMetrics = getMonthlyDailyMetrics(monthStart, nutrients)
+        return summarizeMonthlyDailySeries(
+            monthStart = window.startLocalDate,
+            dailySeries = dailyMetrics,
+            nutrients = nutrients,
+            includedCalendarDays = window.includedCalendarDays,
             elapsedCalendarDays = window.elapsedCalendarDays
         )
     }
@@ -993,6 +1153,16 @@ class CalorieRepository(context: Context) {
             parsedRows.add(ParsedFoodRow(csvId, name, unit, type, amounts))
         }
 
+        val duplicateNames = duplicateNormalizedFoodNames(parsedRows.map { it.name })
+        if (duplicateNames.isNotEmpty()) {
+            return FoodImportResult(
+                inserted = 0,
+                updated = 0,
+                skipped = skipped,
+                errors = errors + duplicateNames.sorted().map { "Duplicate item name: $it" }
+            )
+        }
+
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
@@ -1022,6 +1192,13 @@ class CalorieRepository(context: Context) {
         return FoodImportResult(inserted = parsedRows.size, updated = 0, skipped = skipped, errors = errors)
     }
 
+}
+
+fun requireSnapshotFile(snapshot: File): File {
+    require(snapshot.isFile && snapshot.length() > 0L) {
+        "SQLite backup snapshot was not created: ${snapshot.absolutePath}"
+    }
+    return snapshot
 }
 
 // ---------- CSV helpers ----------
@@ -1148,6 +1325,7 @@ fun normalizeNutritionLabel(value: String): String {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         setContent {
             CalorieLogApp(CalorieRepository(this))
         }
@@ -1164,7 +1342,8 @@ enum class Screen {
     EditFoodItem,
     EditDailyEntry,
     SkipDay,
-    CaloriesUsed
+    CaloriesUsed,
+    MetricGraph
 }
 
 
@@ -1173,17 +1352,17 @@ fun screenAfterBack(screen: Screen): Screen = when (screen) {
     Screen.FoodDatabase -> Screen.Today
     Screen.AddFoodItem, Screen.EditFoodItem -> Screen.FoodDatabase
     Screen.AddFoodToDay, Screen.AddBeveragesToDay, Screen.AddIndividualMeal,
-    Screen.SkipDay, Screen.CaloriesUsed, Screen.EditDailyEntry -> Screen.Today
+    Screen.SkipDay, Screen.CaloriesUsed, Screen.EditDailyEntry, Screen.MetricGraph -> Screen.Today
 }
 
 fun addDatabaseItemTitle(itemType: FoodItemType): String =
     if (itemType == FoodItemType.BEVERAGE) "Add Beverages" else "Add Food"
 
 enum class ThemePreset {
-    CalmLavender,
-    SlateBlue,
     Forest,
-    WarmNeutral
+    Forest4,
+    CoolBlueGray,
+    CoolBlueGray4
 }
 
 enum class SummaryMode {
@@ -1191,25 +1370,268 @@ enum class SummaryMode {
     Monthly
 }
 
-private val defaultThemePreset = ThemePreset.CalmLavender
-private const val SETTINGS_PREFS_NAME = "calorie_log_settings"
-private const val THEME_PRESET_PREFS_KEY = "theme_preset"
-private const val SHOW_BACK_BUTTONS_PREFS_KEY = "show_back_buttons"
-const val TARGET_CALORIE_DEFICIT_PREFS_KEY = "target_calorie_deficit"
-const val DEFAULT_TARGET_CALORIE_DEFICIT = 500.0
+enum class GraphMetricType {
+    Nutrient,
+    CaloriesUsed,
+    CalorieDifference,
+    BodyFat
+}
+
+data class GraphMetricSpec(
+    val type: GraphMetricType,
+    val label: String,
+    val unit: String,
+    val nutrientId: Long? = null
+)
+
+data class MetricGraphPoint(
+    val date: LocalDate,
+    val value: Double?
+)
+
+data class MetricGraphData(
+    val points: List<MetricGraphPoint>,
+    val average: Double?,
+    val averageLineEndIndex: Int,
+    val yMin: Double,
+    val yMax: Double,
+    val hasZeroReference: Boolean,
+    val yAxisTicks: List<Double> = emptyList(),
+    val yAxisTickStep: Double = 1.0,
+    val barBaseline: Double? = null,
+    val referenceLine: GraphReferenceLine? = null,
+    val axisValues: List<Double> = emptyList()
+)
+
+data class GraphReferenceLine(
+    val value: Double,
+    val isDashed: Boolean
+)
+
+data class NiceYAxisScale(
+    val min: Double,
+    val max: Double,
+    val step: Double,
+    val ticks: List<Double>
+)
+
+fun niceYAxisScale(
+    values: List<Double>,
+    includeZero: Boolean,
+    targetTickCount: Int = 7
+): NiceYAxisScale {
+    val finiteValues = values.filter { it.isFinite() }.toMutableList()
+    if (includeZero) finiteValues += 0.0
+    val rawMin = finiteValues.minOrNull() ?: 0.0
+    val rawMax = finiteValues.maxOrNull() ?: 1.0
+    val adjustedMin: Double
+    val adjustedMax: Double
+    if (rawMin == rawMax) {
+        val padding = maxOf(kotlin.math.abs(rawMin) * 0.2, 1.0)
+        adjustedMin = rawMin - padding
+        adjustedMax = rawMax + padding
+    } else {
+        adjustedMin = rawMin
+        adjustedMax = rawMax
+    }
+
+    val roughStep = (adjustedMax - adjustedMin) /
+        (targetTickCount.coerceAtLeast(2) - 1).toDouble()
+    val magnitude = 10.0.pow(kotlin.math.floor(kotlin.math.log10(roughStep)))
+    val normalizedStep = roughStep / magnitude
+    val niceFactor = when {
+        normalizedStep <= 1.0 -> 1.0
+        normalizedStep <= 2.0 -> 2.0
+        normalizedStep <= 5.0 -> 5.0
+        else -> 10.0
+    }
+    val step = niceFactor * magnitude
+    val min = kotlin.math.floor(adjustedMin / step) * step
+    val max = kotlin.math.ceil(adjustedMax / step) * step
+    val tickCount = ((max - min) / step).roundToInt().coerceAtLeast(1)
+    val ticks = (0..tickCount).map { index ->
+        val value = min + index * step
+        if (kotlin.math.abs(value) < step * 0.000001) 0.0 else value
+    }
+    return NiceYAxisScale(min, max, step, ticks)
+}
+
+fun responsiveYAxisTickCount(
+    plotWidth: Float,
+    plotHeight: Float,
+    daysInMonth: Int,
+    minimumGridSpacing: Float = 48f,
+    minimumIntervals: Int = 5,
+    maximumIntervals: Int = 15
+): Int {
+    require(plotWidth > 0f)
+    require(plotHeight > 0f)
+    require(daysInMonth > 0)
+    require(minimumGridSpacing > 0f)
+    require(minimumIntervals >= 1)
+    require(maximumIntervals >= minimumIntervals)
+    val dayWidth = plotWidth / daysInMonth
+    val targetSpacing = maxOf(dayWidth, minimumGridSpacing)
+    val intervals = (plotHeight / targetSpacing).roundToInt()
+        .coerceIn(minimumIntervals, maximumIntervals)
+    return intervals + 1
+}
+
+fun formatYAxisTick(value: Double, step: Double): String {
+    var decimalPlaces = 0
+    var scaledStep = kotlin.math.abs(step)
+    while (kotlin.math.abs(scaledStep - scaledStep.roundToInt()) > 0.0000001 && decimalPlaces < 8) {
+        scaledStep *= 10.0
+        decimalPlaces++
+    }
+    val formatted = String.format(Locale.US, "%.${decimalPlaces}f", value)
+    return if (formatted.contains('.')) {
+        formatted.trimEnd('0').trimEnd('.').ifEmpty { "0" }
+    } else {
+        formatted
+    }
+}
+
+fun dayCellBounds(plotWidth: Float, daysInMonth: Int, dayIndex: Int): Pair<Float, Float> {
+    require(plotWidth >= 0f)
+    require(daysInMonth > 0)
+    require(dayIndex in 0 until daysInMonth)
+    val dayWidth = plotWidth / daysInMonth
+    return dayIndex * dayWidth to (dayIndex + 1) * dayWidth
+}
+
+fun graphMetricState(metric: GraphMetricSpec): List<String> = listOf(
+    metric.type.name,
+    metric.label,
+    metric.unit,
+    metric.nutrientId?.toString().orEmpty()
+)
+
+fun graphMetricFromState(state: List<String>): GraphMetricSpec? {
+    if (state.size < 3) return null
+    val type = runCatching { GraphMetricType.valueOf(state[0]) }.getOrNull() ?: return null
+    val nutrientId = state.getOrNull(3)?.takeIf { it.isNotBlank() }?.toLongOrNull()
+    return GraphMetricSpec(type, state[1], state[2], nutrientId)
+}
+
+fun screenStateValue(screen: Screen): String = screen.name
+
+fun screenFromState(value: String): Screen? =
+    runCatching { Screen.valueOf(value) }.getOrNull()
+
+fun summaryModeStateValue(mode: SummaryMode): String = mode.name
+
+fun summaryModeFromState(value: String): SummaryMode? =
+    runCatching { SummaryMode.valueOf(value) }.getOrNull()
+
+private val screenSaver = Saver<Screen, String>(
+    save = { screenStateValue(it) },
+    restore = { Screen.valueOf(it) }
+)
+
+private val localDateSaver = Saver<LocalDate, String>(
+    save = { it.toString() },
+    restore = { LocalDate.parse(it) }
+)
+
+private val summaryModeSaver = Saver<SummaryMode, String>(
+    save = { summaryModeStateValue(it) },
+    restore = ::summaryModeFromState
+)
+
+private val graphMetricSaver = Saver<GraphMetricSpec?, List<String>>(
+    save = { it?.let(::graphMetricState) ?: emptyList() },
+    restore = ::graphMetricFromState
+)
+
+fun graphMetricForNutrient(nutrient: Nutrient): GraphMetricSpec =
+    GraphMetricSpec(GraphMetricType.Nutrient, nutrient.name, nutrient.unit, nutrient.id)
+
+fun GraphMetricSpec.isOmega3(): Boolean =
+    type == GraphMetricType.Nutrient && nutrientId == OMEGA_3_NUTRIENT_ID
+
+fun prepareMetricGraphData(
+    monthStart: LocalDate,
+    dailyMetrics: List<DailyMetricSummary>,
+    metric: GraphMetricSpec
+): MetricGraphData {
+    val points = dailyMetrics.map { day ->
+        val value = when (metric.type) {
+            GraphMetricType.Nutrient -> {
+                if (day.isObservedIntakeDay) day.nutrientTotals?.get(metric.nutrientId) else null
+            }
+            GraphMetricType.CaloriesUsed -> day.caloriesUsed
+            GraphMetricType.CalorieDifference -> day.calorieDifference
+            GraphMetricType.BodyFat -> day.bodyFatEquivalentGrams
+        }
+        MetricGraphPoint(day.date, value)
+    }
+    val validValues = points.mapNotNull { it.value }
+    val average = validValues.takeIf { it.isNotEmpty() }?.average()
+    val hasZeroReference = metric.type == GraphMetricType.CalorieDifference || metric.type == GraphMetricType.BodyFat
+    val referenceLine = when {
+        metric.type == GraphMetricType.BodyFat || metric.type == GraphMetricType.CalorieDifference ->
+            GraphReferenceLine(0.0, isDashed = true)
+        metric.isOmega3() -> GraphReferenceLine(OMEGA_3_DAILY_REFERENCE_GRAMS, isDashed = false)
+        else -> null
+    }
+    val barBaseline = when {
+        metric.isOmega3() -> OMEGA_3_DAILY_REFERENCE_GRAMS
+        else -> average
+    }
+    val scaleValues = buildList {
+        addAll(validValues)
+        average?.let(::add)
+        referenceLine?.value?.let(::add)
+    }
+    val yAxisScale = niceYAxisScale(scaleValues, includeZero = hasZeroReference)
+    return MetricGraphData(
+        points = points,
+        average = average,
+        averageLineEndIndex = dailyMetrics.indexOfLast { it.isCompleted },
+        yMin = yAxisScale.min,
+        yMax = yAxisScale.max,
+        hasZeroReference = hasZeroReference,
+        yAxisTicks = yAxisScale.ticks,
+        yAxisTickStep = yAxisScale.step,
+        barBaseline = barBaseline,
+        referenceLine = referenceLine,
+        axisValues = scaleValues
+    )
+}
+
+fun graphYFraction(value: Double, yMin: Double, yMax: Double): Double {
+    require(yMax > yMin)
+    return (yMax - value) / (yMax - yMin)
+}
+
+const val SETTINGS_PREFS_NAME = "calorie_log_settings"
+const val THEME_PRESET_PREFS_KEY = "theme_preset"
+const val SHOW_BACK_BUTTONS_PREFS_KEY = "show_back_buttons"
+
+fun themePresetFromStoredName(storedName: String?): ThemePreset = when (storedName) {
+    ThemePreset.Forest.name -> ThemePreset.Forest
+    ThemePreset.Forest4.name -> ThemePreset.Forest4
+    ThemePreset.CoolBlueGray.name -> ThemePreset.CoolBlueGray
+    ThemePreset.CoolBlueGray4.name -> ThemePreset.CoolBlueGray4
+    "Forest3", "ForestDark" -> ThemePreset.Forest4
+    "CoolBlueGray3", "CoolBlueGrayDark" -> ThemePreset.CoolBlueGray4
+    "MintLight", "Yazio", "YazioLight", "Yazio Light", "Sage" -> ThemePreset.CoolBlueGray
+    else -> ThemePreset.Forest
+}
 
 private fun ThemePreset.displayName(): String = when (this) {
-    ThemePreset.CalmLavender -> "Calm lavender"
-    ThemePreset.SlateBlue -> "Slate blue"
     ThemePreset.Forest -> "Forest"
-    ThemePreset.WarmNeutral -> "Warm neutral"
+    ThemePreset.Forest4 -> "Forest 4"
+    ThemePreset.CoolBlueGray -> "Cool Blue Gray"
+    ThemePreset.CoolBlueGray4 -> "Cool Blue Gray 4"
 }
 
 private fun loadSavedThemePreset(context: Context): ThemePreset {
     val storedName = context
         .getSharedPreferences(SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
         .getString(THEME_PRESET_PREFS_KEY, null)
-    return ThemePreset.values().firstOrNull { it.name == storedName } ?: defaultThemePreset
+    return themePresetFromStoredName(storedName)
 }
 
 private fun saveThemePreset(context: Context, preset: ThemePreset) {
@@ -1234,73 +1656,7 @@ private fun saveShowBackButtons(context: Context, show: Boolean) {
         .apply()
 }
 
-fun parseTargetCalorieDeficit(value: String?): Double =
-    value?.let(::parseDouble)?.takeIf { it > 0.0 } ?: DEFAULT_TARGET_CALORIE_DEFICIT
-
-private fun loadTargetCalorieDeficit(context: Context): Double {
-    return parseTargetCalorieDeficit(
-        context
-            .getSharedPreferences(SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(TARGET_CALORIE_DEFICIT_PREFS_KEY, null)
-    )
-}
-
-private fun saveTargetCalorieDeficit(context: Context, target: Double) {
-    if (target <= 0.0) return
-    context
-        .getSharedPreferences(SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
-        .edit()
-        .putString(TARGET_CALORIE_DEFICIT_PREFS_KEY, target.toString())
-        .apply()
-}
-
 private fun colorSchemeForTheme(preset: ThemePreset): ColorScheme = when (preset) {
-    ThemePreset.CalmLavender -> lightColorScheme(
-        primary = Color(0xFF5E5A87),
-        onPrimary = Color(0xFFFFFFFF),
-        primaryContainer = Color(0xFFE8E4F6),
-        onPrimaryContainer = Color(0xFF211D39),
-        secondary = Color(0xFF6A667D),
-        onSecondary = Color(0xFFFFFFFF),
-        secondaryContainer = Color(0xFFE9E6F0),
-        onSecondaryContainer = Color(0xFF232033),
-        tertiary = Color(0xFF7B5F7C),
-        onTertiary = Color(0xFFFFFFFF),
-        background = Color(0xFFE9E4F0),
-        onBackground = Color(0xFF1A1B21),
-        surface = Color(0xFFFDFBFF),
-        onSurface = Color(0xFF1A1B21),
-        surfaceVariant = Color(0xFFDDD5E4),
-        onSurfaceVariant = Color(0xFF484553),
-        outline = Color(0xFF7A7686),
-        error = Color(0xFFBA1A1A),
-        onError = Color(0xFFFFFFFF),
-        errorContainer = Color(0xFFFFDAD6),
-        onErrorContainer = Color(0xFF410002)
-    )
-    ThemePreset.SlateBlue -> lightColorScheme(
-        primary = Color(0xFF385A84),
-        onPrimary = Color(0xFFFFFFFF),
-        primaryContainer = Color(0xFFD7E3F8),
-        onPrimaryContainer = Color(0xFF0F1B2C),
-        secondary = Color(0xFF56606F),
-        onSecondary = Color(0xFFFFFFFF),
-        secondaryContainer = Color(0xFFDDE3ED),
-        onSecondaryContainer = Color(0xFF17202B),
-        tertiary = Color(0xFF6A5B7E),
-        onTertiary = Color(0xFFFFFFFF),
-        background = Color(0xFFE7EDF5),
-        onBackground = Color(0xFF181C22),
-        surface = Color(0xFFFCFDFF),
-        onSurface = Color(0xFF181C22),
-        surfaceVariant = Color(0xFFD4DDE8),
-        onSurfaceVariant = Color(0xFF434A55),
-        outline = Color(0xFF737A86),
-        error = Color(0xFFBA1A1A),
-        onError = Color(0xFFFFFFFF),
-        errorContainer = Color(0xFFFFDAD6),
-        onErrorContainer = Color(0xFF410002)
-    )
     ThemePreset.Forest -> lightColorScheme(
         primary = Color(0xFF3E6655),
         onPrimary = Color(0xFFFFFFFF),
@@ -1324,49 +1680,156 @@ private fun colorSchemeForTheme(preset: ThemePreset): ColorScheme = when (preset
         errorContainer = Color(0xFFFFDAD6),
         onErrorContainer = Color(0xFF410002)
     )
-    ThemePreset.WarmNeutral -> lightColorScheme(
-        primary = Color(0xFF7A5C45),
+    ThemePreset.CoolBlueGray -> lightColorScheme(
+        primary = Color(0xFF2B7EA8),
         onPrimary = Color(0xFFFFFFFF),
-        primaryContainer = Color(0xFFFFDBC8),
-        onPrimaryContainer = Color(0xFF2C170A),
-        secondary = Color(0xFF6B5D53),
+        primaryContainer = Color(0xFFC9E6F4),
+        onPrimaryContainer = Color(0xFF0B2E40),
+        secondary = Color(0xFF65717A),
         onSecondary = Color(0xFFFFFFFF),
-        secondaryContainer = Color(0xFFF3DFD1),
-        onSecondaryContainer = Color(0xFF251A13),
-        tertiary = Color(0xFF59643B),
+        secondaryContainer = Color(0xFFD9E0E6),
+        onSecondaryContainer = Color(0xFF171A1C),
+        tertiary = Color(0xFF6D7BC8),
         onTertiary = Color(0xFFFFFFFF),
-        background = Color(0xFFEEE5DE),
-        onBackground = Color(0xFF201A17),
-        surface = Color(0xFFFFFCF9),
-        onSurface = Color(0xFF201A17),
-        surfaceVariant = Color(0xFFE3CEC0),
-        onSurfaceVariant = Color(0xFF51443C),
-        outline = Color(0xFF84746A),
+        tertiaryContainer = Color(0xFFDDE1FF),
+        onTertiaryContainer = Color(0xFF1D2A63),
+        background = Color(0xFFE2E4E9),
+        onBackground = Color(0xFF171A1C),
+        surface = Color(0xFFF7F8FA),
+        onSurface = Color(0xFF171A1C),
+        surfaceVariant = Color(0xFFECEFF4),
+        onSurfaceVariant = Color(0xFF59616A),
+        outline = Color(0xFFA7AFB8),
+        outlineVariant = Color(0xFFD2D7DD),
         error = Color(0xFFBA1A1A),
         onError = Color(0xFFFFFFFF),
         errorContainer = Color(0xFFFFDAD6),
         onErrorContainer = Color(0xFF410002)
     )
+    ThemePreset.Forest4 -> darkColorScheme(
+        primary = Color(0xFF67C49A),
+        onPrimary = Color(0xFF0D2117),
+        primaryContainer = Color(0xFF285943),
+        onPrimaryContainer = Color(0xFFD5F5E2),
+        secondary = Color(0xFFA8B8AE),
+        onSecondary = Color(0xFF17221C),
+        secondaryContainer = Color(0xFF33473C),
+        onSecondaryContainer = Color(0xFFE0ECE4),
+        tertiary = Color(0xFFA99BE0),
+        onTertiary = Color(0xFF211A3C),
+        background = Color(0xFF1B2921),
+        onBackground = Color(0xFFF2F6F3),
+        surface = Color(0xFF26362D),
+        onSurface = Color(0xFFF2F6F3),
+        surfaceVariant = Color(0xFF33473C),
+        onSurfaceVariant = Color(0xFFCBD5CE),
+        outline = Color(0xFF718078),
+        outlineVariant = Color(0xFF405148),
+        error = Color(0xFFFFB4AB),
+        onError = Color(0xFF690005),
+        errorContainer = Color(0xFF93000A),
+        onErrorContainer = Color(0xFFFFDAD6)
+    )
+    ThemePreset.CoolBlueGray4 -> darkColorScheme(
+        primary = Color(0xFF69B5DE),
+        onPrimary = Color(0xFF102431),
+        primaryContainer = Color(0xFF284F68),
+        onPrimaryContainer = Color(0xFFD7EFFC),
+        secondary = Color(0xFFBAC5D0),
+        onSecondary = Color(0xFF1B222A),
+        secondaryContainer = Color(0xFF3A4654),
+        onSecondaryContainer = Color(0xFFE0E7EE),
+        tertiary = Color(0xFF9CA8F0),
+        onTertiary = Color(0xFF20295B),
+        background = Color(0xFF171A1F),
+        onBackground = Color(0xFFF3F5F8),
+        surface = Color(0xFF232831),
+        onSurface = Color(0xFFF3F5F8),
+        surfaceVariant = Color(0xFF2E3540),
+        onSurfaceVariant = Color(0xFFBAC2CC),
+        outline = Color(0xFF737D89),
+        outlineVariant = Color(0xFF3D4652),
+        error = Color(0xFFFFB4AB),
+        onError = Color(0xFF690005),
+        errorContainer = Color(0xFF93000A),
+        onErrorContainer = Color(0xFFFFDAD6)
+    )
 }
 
 @Composable
+@Suppress("DEPRECATION")
 fun CalorieLogTheme(
     themePreset: ThemePreset,
     content: @Composable () -> Unit
 ) {
-    MaterialTheme(
-        colorScheme = colorSchemeForTheme(themePreset),
-        typography = Typography(),
-        shapes = Shapes(
-            extraSmall = RoundedCornerShape(8.dp),
-            small = RoundedCornerShape(10.dp),
-            medium = RoundedCornerShape(12.dp),
-            large = RoundedCornerShape(16.dp),
-            extraLarge = RoundedCornerShape(20.dp)
-        ),
-        content = content
-    )
+    val view = LocalView.current
+    val activity = view.context as? Activity
+    val initialSystemBars = remember(activity) {
+        activity?.let { currentActivity ->
+            val controller = WindowCompat.getInsetsController(currentActivity.window, view)
+            InitialSystemBars(
+                statusBarColor = currentActivity.window.statusBarColor,
+                lightStatusBars = controller.isAppearanceLightStatusBars,
+                lightNavigationBars = controller.isAppearanceLightNavigationBars
+            )
+        }
+    }
+    val colorScheme = colorSchemeForTheme(themePreset)
+
+    SideEffect {
+        val currentActivity = activity ?: return@SideEffect
+        val window = currentActivity.window
+        val controller = WindowCompat.getInsetsController(window, view)
+        window.navigationBarColor = Color.Transparent.toArgb()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+        if (themePreset == ThemePreset.Forest4 ||
+            themePreset == ThemePreset.CoolBlueGray4
+        ) {
+            window.statusBarColor = colorScheme.background.toArgb()
+            controller.isAppearanceLightStatusBars = false
+            controller.isAppearanceLightNavigationBars = false
+        } else {
+            initialSystemBars?.let { initial ->
+                window.statusBarColor = initial.statusBarColor
+                controller.isAppearanceLightStatusBars = initial.lightStatusBars
+                controller.isAppearanceLightNavigationBars = initial.lightNavigationBars
+            }
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalEntryCardColor provides if (
+            themePreset != ThemePreset.Forest
+        ) {
+            colorScheme.secondaryContainer
+        } else {
+            null
+        }
+    ) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = Typography(),
+            shapes = Shapes(
+                extraSmall = RoundedCornerShape(8.dp),
+                small = RoundedCornerShape(10.dp),
+                medium = RoundedCornerShape(12.dp),
+                large = RoundedCornerShape(16.dp),
+                extraLarge = RoundedCornerShape(20.dp)
+            ),
+            content = content
+        )
+    }
 }
+
+private data class InitialSystemBars(
+    val statusBarColor: Int,
+    val lightStatusBars: Boolean,
+    val lightNavigationBars: Boolean
+)
+
+private val LocalEntryCardColor = staticCompositionLocalOf<Color?> { null }
 
 private val AppSectionPadding = 16.dp
 private val AppSectionSpacing = 12.dp
@@ -1453,13 +1916,14 @@ fun AppListItemCard(
     onClick: (() -> Unit)? = null,
     content: @Composable RowScope.() -> Unit
 ) {
+    val entryCardColor = LocalEntryCardColor.current
     AppCard(
         modifier = modifier,
-        containerColor = lerp(
-            MaterialTheme.colorScheme.surface,
-            MaterialTheme.colorScheme.surfaceVariant,
-            0.50f
-        ),
+        containerColor = entryCardColor ?: lerp(
+                MaterialTheme.colorScheme.surface,
+                MaterialTheme.colorScheme.surfaceVariant,
+                0.50f
+            ),
         borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)
     ) {
         val rowModifier = if (onClick != null) {
@@ -1796,15 +2260,31 @@ fun AppAlertDialog(
 @Composable
 fun CalorieLogApp(repository: CalorieRepository) {
     val context = LocalContext.current
-    var screen by remember { mutableStateOf(Screen.Today) }
+    val backupManager = remember { BackupManager(context, repository) }
+    val backupScope = rememberCoroutineScope()
+    var showDataManagement by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (backupManager.automaticEnabled()) {
+            BackupManager.scheduleAutomaticWork(context)
+            BackupManager.scheduleImmediateAutomaticWork(context)
+        }
+    }
+    var screen by rememberSaveable(stateSaver = screenSaver) { mutableStateOf(Screen.Today) }
     var refresh by remember { mutableIntStateOf(0) }
     var selectedFoodItemId by remember { mutableStateOf<Long?>(null) }
     var selectedDailyEntryId by remember { mutableStateOf<Long?>(null) }
     var selectedDate by remember { mutableStateOf(LocalDate.now()) }
-    var selectedSummaryMonth by remember { mutableStateOf(LocalDate.now().withDayOfMonth(1)) }
+    var selectedSummaryMonth by rememberSaveable(stateSaver = localDateSaver) {
+        mutableStateOf(LocalDate.now().withDayOfMonth(1))
+    }
+    var selectedGraphMetric by rememberSaveable(stateSaver = graphMetricSaver) {
+        mutableStateOf<GraphMetricSpec?>(null)
+    }
+    var summaryMode by rememberSaveable(stateSaver = summaryModeSaver) {
+        mutableStateOf(SummaryMode.Daily)
+    }
     var selectedThemePreset by remember { mutableStateOf(loadSavedThemePreset(context)) }
     var showBackButtons by remember { mutableStateOf(loadShowBackButtons(context)) }
-    var targetCalorieDeficit by remember { mutableStateOf(loadTargetCalorieDeficit(context)) }
     val navigateBack: () -> Unit = { screen = screenAfterBack(screen) }
 
     BackHandler(enabled = screen != Screen.Today, onBack = navigateBack)
@@ -1817,7 +2297,7 @@ fun CalorieLogApp(repository: CalorieRepository) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .navigationBarsPadding()
+                    .statusBarsPadding()
                     .imePadding()
                     .padding(16.dp)
             ) {
@@ -1826,9 +2306,9 @@ fun CalorieLogApp(repository: CalorieRepository) {
                         repository = repository,
                         selectedDate = selectedDate,
                         selectedSummaryMonth = selectedSummaryMonth,
+                        summaryMode = summaryMode,
                         selectedThemePreset = selectedThemePreset,
                         showBackButtons = showBackButtons,
-                        targetCalorieDeficit = targetCalorieDeficit,
                         refresh = refresh,
                         onPreviousDay = { selectedDate = selectedDate.minusDays(1) },
                         onNextDay = { selectedDate = selectedDate.plusDays(1) },
@@ -1836,6 +2316,7 @@ fun CalorieLogApp(repository: CalorieRepository) {
                         onPreviousSummaryMonth = { selectedSummaryMonth = selectedSummaryMonth.minusMonths(1).withDayOfMonth(1) },
                         onNextSummaryMonth = { selectedSummaryMonth = selectedSummaryMonth.plusMonths(1).withDayOfMonth(1) },
                         onSummaryMonthOfSelectedDay = { selectedSummaryMonth = selectedDate.withDayOfMonth(1) },
+                        onSummaryModeSelected = { summaryMode = it },
                         onAddFood = { screen = Screen.AddFoodToDay },
                         onAddBeverages = { screen = Screen.AddBeveragesToDay },
                         onAddMeal = { screen = Screen.AddIndividualMeal },
@@ -1854,9 +2335,10 @@ fun CalorieLogApp(repository: CalorieRepository) {
                             showBackButtons = show
                             saveShowBackButtons(context, show)
                         },
-                        onTargetCalorieDeficitChanged = { target ->
-                            targetCalorieDeficit = target
-                            saveTargetCalorieDeficit(context, target)
+                        onDataManagement = { showDataManagement = true },
+                        onOpenMetricGraph = { metric ->
+                            selectedGraphMetric = metric
+                            screen = Screen.MetricGraph
                         },
                         onEditEntry = { entry ->
                             selectedDailyEntryId = entry.id
@@ -1957,8 +2439,27 @@ fun CalorieLogApp(repository: CalorieRepository) {
                             screen = Screen.Today
                         }
                     )
+                    Screen.MetricGraph -> MetricGraphScreen(
+                        repository = repository,
+                        monthStart = selectedSummaryMonth,
+                        metric = selectedGraphMetric,
+                        onBack = navigateBack,
+                        showBackButtons = showBackButtons
+                    )
                 }
             }
+        }
+        if (showDataManagement) {
+            DataManagementDialog(
+                manager = backupManager,
+                onDismiss = { showDataManagement = false },
+                onRestored = {
+                    refresh++
+                    selectedThemePreset = loadSavedThemePreset(context)
+                    showBackButtons = loadShowBackButtons(context)
+                },
+                scope = backupScope
+            )
         }
     }
 }
@@ -1987,9 +2488,9 @@ fun TodayScreen(
     repository: CalorieRepository,
     selectedDate: LocalDate,
     selectedSummaryMonth: LocalDate,
+    summaryMode: SummaryMode,
     selectedThemePreset: ThemePreset,
     showBackButtons: Boolean,
-    targetCalorieDeficit: Double,
     refresh: Int,
     onPreviousDay: () -> Unit,
     onNextDay: () -> Unit,
@@ -1997,6 +2498,7 @@ fun TodayScreen(
     onPreviousSummaryMonth: () -> Unit,
     onNextSummaryMonth: () -> Unit,
     onSummaryMonthOfSelectedDay: () -> Unit,
+    onSummaryModeSelected: (SummaryMode) -> Unit,
     onAddFood: () -> Unit,
     onAddBeverages: () -> Unit,
     onAddMeal: () -> Unit,
@@ -2004,12 +2506,14 @@ fun TodayScreen(
     onCaloriesUsed: () -> Unit,
     onClearCaloriesUsed: () -> Unit,
     onFoodDb: () -> Unit,
+    onDataManagement: () -> Unit,
     onThemeSelected: (ThemePreset) -> Unit,
     onShowBackButtonsChanged: (Boolean) -> Unit,
-    onTargetCalorieDeficitChanged: (Double) -> Unit,
+    onOpenMetricGraph: (GraphMetricSpec) -> Unit,
     onEditEntry: (DailyEntry) -> Unit,
     onChanged: () -> Unit
 ) {
+    val context = LocalContext.current
     val dateString = selectedDate.toString()
     val nutrients = remember(refresh) { repository.getNutrients() }
     val entries = remember(refresh, dateString) { repository.getEntriesForDate(dateString) }
@@ -2021,16 +2525,52 @@ fun TodayScreen(
     val monthlySummary = remember(refresh, selectedSummaryMonth.toString()) {
         repository.getMonthlyAverageSummary(selectedSummaryMonth, nutrients)
     }
-    var summaryMode by remember { mutableStateOf(SummaryMode.Daily) }
     var selectedEntryForDialog by remember(dateString, refresh) { mutableStateOf<DailyEntry?>(null) }
+    var selectedEntryForActions by remember(dateString, refresh) { mutableStateOf<DailyEntry?>(null) }
+    var selectedEntryForDatabase by remember(dateString, refresh) { mutableStateOf<DailyEntry?>(null) }
+    var pendingDatabaseCopy by remember(dateString, refresh) { mutableStateOf<PendingDatabaseCopy?>(null) }
+    var showDatabaseConflict by remember(dateString, refresh) { mutableStateOf(false) }
+    var showRenameDatabaseCopy by remember(dateString, refresh) { mutableStateOf(false) }
+    var renameDatabaseCopyText by remember(dateString, refresh) { mutableStateOf("") }
+    var renameDatabaseCopyError by remember(dateString, refresh) { mutableStateOf<String?>(null) }
     var nutrientContributionDialogState by remember(dateString, selectedSummaryMonth.toString(), refresh) {
         mutableStateOf<NutrientContributionDialogState?>(null)
     }
     var showSettingsDialog by remember { mutableStateOf(false) }
-    val targetEquivalents = calculateTargetEquivalents(
-        totalCalorieDifference = monthlySummary.totalCalorieDifference,
-        targetCalorieDeficit = targetCalorieDeficit
-    )
+    var copyMessage by remember(dateString, refresh) { mutableStateOf<String?>(null) }
+    val bodyFatEquivalentGrams = calculateBodyFatEquivalentGrams(monthlySummary.totalCalorieDifference)
+
+    fun copyEntryToDatabase(entry: DailyEntry, type: FoodItemType, name: String = entry.name) {
+        val conflict = repository.findFoodItemWithNormalizedName(name)
+        if (conflict != null) {
+            pendingDatabaseCopy = PendingDatabaseCopy(entry, type)
+            renameDatabaseCopyText = name
+            renameDatabaseCopyError = null
+            showDatabaseConflict = true
+            return
+        }
+        repository.addFoodItem(
+            name = name,
+            defaultUnit = formatEntryAmount(entry.quantity, entry.unit),
+            nutrientAmounts = entry.nutrients,
+            type = type
+        )
+    }
+
+    fun openCopyDatePicker(entry: DailyEntry) {
+        selectedEntryForActions = null
+        DatePickerDialog(
+            context,
+            { _, year, month, day ->
+                repository.copyDailyEntryToDate(entry, LocalDate.of(year, month + 1, day).toString())
+                copyMessage = "Copied ${entry.name} to ${LocalDate.of(year, month + 1, day)}."
+                onChanged()
+            },
+            selectedDate.year,
+            selectedDate.monthValue - 1,
+            selectedDate.dayOfMonth
+        ).show()
+    }
 
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         Header("Calorie Log", dateString)
@@ -2057,6 +2597,10 @@ fun TodayScreen(
             AppButton(onClick = onAddFood) { Text("Add food") }
             AppButton(onClick = onAddBeverages) { Text("Add beverages") }
             AppButton(onClick = onAddMeal) { Text("Add meal") }
+        }
+        if (copyMessage != null) {
+            Spacer(Modifier.height(4.dp))
+            Text(copyMessage!!, style = MaterialTheme.typography.bodySmall)
         }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2094,7 +2638,7 @@ fun TodayScreen(
                     "Daily totals are hidden for skipped days."
                 }
                 SummaryMode.Monthly -> if (monthlySummary.includedCalendarDays > 0) {
-                    "Based on ${monthlySummary.nonSkippedDays} non-skipped day(s) in the included part of the month; ${monthlySummary.skippedDays} skipped."
+                    "Based on ${monthlySummary.observedIntakeDays} observed intake day(s) in the included part of the month; ${monthlySummary.skippedDays} skipped."
                 } else {
                     "No completed days to average in this month."
                 }
@@ -2102,7 +2646,7 @@ fun TodayScreen(
             headerTrailingContent = {
                 SummaryModeSwitch(
                     selectedMode = summaryMode,
-                    onModeSelected = { summaryMode = it }
+                    onModeSelected = onSummaryModeSelected
                 )
             }
         ) {
@@ -2149,38 +2693,39 @@ fun TodayScreen(
                     nutrients.forEach { nutrient ->
                         NutrientLine(
                             nutrient = nutrient,
-                            value = monthlySummary.averages[nutrient.id] ?: 0.0,
-                            onClick = {
-                                nutrientContributionDialogState = NutrientContributionDialogState(
-                                    nutrient = nutrient,
-                                    title = nutrient.name,
-                                    subtitle = if (monthlySummary.nonSkippedDays > 0) {
-                                        "Monthly average for ${formatMonthYear(monthlySummary.monthStart)} per non-skipped day (${monthlySummary.nonSkippedDays} day(s))"
-                                    } else {
-                                        "Monthly average for ${formatMonthYear(monthlySummary.monthStart)}"
-                                    },
-                                    contributions = repository.getMonthlyAverageNutrientSourceContributions(
-                                        monthStart = selectedSummaryMonth,
-                                        nutrientId = nutrient.id
-                                    )
-                                )
-                            }
+                            value = if (nutrient.id == 1L) {
+                                monthlySummary.averageCaloriesConsumed ?: 0.0
+                            } else {
+                                monthlySummary.averages[nutrient.id] ?: 0.0
+                            },
+                            onClick = { onOpenMetricGraph(graphMetricForNutrient(nutrient)) }
                         )
                     }
                     HorizontalDivider()
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SummaryLine("Calories used", monthlySummary.averageCaloriesUsed, "kcal")
-                        SummaryLine("Calorie difference", monthlySummary.averageCalorieDifference, "kcal")
-                        Row(Modifier.fillMaxWidth()) {
-                            Text(
-                                "Deficit eq. (" + formatNumber(targetCalorieDeficit) + " kcal):",
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                (targetEquivalents?.let { formatTargetEquivalent(it) } ?: "Unavailable") +
-                                    " / " + monthlySummary.elapsedCalendarDays
-                            )
-                        }
+                        MonthlyMetricLine(
+                            label = "Calories used",
+                            value = monthlySummary.averageCaloriesUsed,
+                            unit = "kcal",
+                            onClick = {
+                                onOpenMetricGraph(GraphMetricSpec(GraphMetricType.CaloriesUsed, "Calories used", "kcal"))
+                            }
+                        )
+                        MonthlyMetricLine(
+                            label = "Calorie difference",
+                            value = monthlySummary.averageCalorieDifference,
+                            unit = "kcal",
+                            onClick = {
+                                onOpenMetricGraph(GraphMetricSpec(GraphMetricType.CalorieDifference, "Calorie difference", "kcal"))
+                            }
+                        )
+                        MonthlyMetricLine(
+                            label = "Fat equivalent (total)",
+                            valueText = formatBodyFatEquivalentGrams(bodyFatEquivalentGrams),
+                            onClick = {
+                                onOpenMetricGraph(GraphMetricSpec(GraphMetricType.BodyFat, "Fat equivalent", "g"))
+                            }
+                        )
                     }
                 }
             }
@@ -2197,14 +2742,23 @@ fun TodayScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         entries.forEach { entry ->
                             AppListItemCard(
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = { selectedEntryForDialog = entry }
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = "${entry.name}, ${formatEntryAmount(entry.quantity, entry.unit)}",
-                                    modifier = Modifier.weight(1f),
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .pointerInput(entry.id) {
+                                            detectTapGestures(
+                                                onTap = { selectedEntryForDialog = entry },
+                                                onLongPress = { selectedEntryForActions = entry }
+                                            )
+                                        }
+                                ) {
+                                    Text(
+                                        text = "${entry.name}, ${formatEntryAmount(entry.quantity, entry.unit)}",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                                 AppTextButton(onClick = { onEditEntry(entry) }) { Text("Edit") }
                                 AppTextButton(onClick = {
                                     repository.deleteDailyEntry(entry.id)
@@ -2223,8 +2777,7 @@ fun TodayScreen(
                 onThemeSelected = onThemeSelected,
                 showBackButtons = showBackButtons,
                 onShowBackButtonsChanged = onShowBackButtonsChanged,
-                targetCalorieDeficit = targetCalorieDeficit,
-                onTargetCalorieDeficitChanged = onTargetCalorieDeficitChanged,
+                onDataManagement = onDataManagement,
                 onDismiss = { showSettingsDialog = false }
             )
         }
@@ -2234,6 +2787,80 @@ fun TodayScreen(
                 entry = entry,
                 nutrients = nutrients,
                 onDismiss = { selectedEntryForDialog = null }
+            )
+        }
+
+        selectedEntryForActions?.let { entry ->
+            DailyEntryActionsDialog(
+                entry = entry,
+                onCopyToToday = {
+                    repository.copyDailyEntryToDate(entry, LocalDate.now().toString())
+                    selectedEntryForActions = null
+                    copyMessage = "Copied ${entry.name} to today."
+                    onChanged()
+                },
+                onCopyToAnotherDay = { openCopyDatePicker(entry) },
+                onAddToDatabase = {
+                    selectedEntryForActions = null
+                    selectedEntryForDatabase = entry
+                },
+                onDismiss = { selectedEntryForActions = null }
+            )
+        }
+
+        selectedEntryForDatabase?.let { entry ->
+            DatabaseCategoryDialog(
+                entry = entry,
+                onCategorySelected = { type ->
+                    selectedEntryForDatabase = null
+                    copyEntryToDatabase(entry, type)
+                },
+                onDismiss = { selectedEntryForDatabase = null }
+            )
+        }
+
+        if (showDatabaseConflict) {
+            DatabaseNameConflictDialog(
+                onRenameCopy = {
+                    showDatabaseConflict = false
+                    showRenameDatabaseCopy = true
+                },
+                onDismiss = {
+                    showDatabaseConflict = false
+                    pendingDatabaseCopy = null
+                }
+            )
+        }
+
+        if (showRenameDatabaseCopy) {
+            RenameDatabaseCopyDialog(
+                name = renameDatabaseCopyText,
+                error = renameDatabaseCopyError,
+                onNameChanged = {
+                    renameDatabaseCopyText = it
+                    renameDatabaseCopyError = null
+                },
+                onSave = {
+                    val pending = pendingDatabaseCopy
+                    val name = renameDatabaseCopyText.trim()
+                    when {
+                        name.isBlank() -> renameDatabaseCopyError = "Enter a name."
+                        repository.findFoodItemWithNormalizedName(name) != null ->
+                            renameDatabaseCopyError = "An item with this name already exists."
+                        pending == null -> {
+                            showRenameDatabaseCopy = false
+                        }
+                        else -> {
+                            copyEntryToDatabase(pending.entry, pending.type, name)
+                            pendingDatabaseCopy = null
+                            showRenameDatabaseCopy = false
+                        }
+                    }
+                },
+                onDismiss = {
+                    showRenameDatabaseCopy = false
+                    pendingDatabaseCopy = null
+                }
             )
         }
 
@@ -2247,18 +2874,214 @@ fun TodayScreen(
 }
 
 @Composable
+fun MetricGraphScreen(
+    repository: CalorieRepository,
+    monthStart: LocalDate,
+    metric: GraphMetricSpec?,
+    onBack: () -> Unit,
+    showBackButtons: Boolean
+) {
+    if (metric == null) {
+        Header("Metric graph")
+        Text("No metric selected.")
+        if (showBackButtons) BackAppButton(onBack)
+        return
+    }
+
+    val nutrients = remember { repository.getNutrients() }
+    val dailyMetrics = remember(monthStart.toString()) {
+        repository.getMonthlyDailyMetrics(monthStart, nutrients)
+    }
+    val graphData = remember(monthStart.toString(), metric) {
+        prepareMetricGraphData(monthStart, dailyMetrics, metric)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Header(metric.label, formatMonthYear(monthStart))
+        MetricBarChart(
+            data = graphData,
+            unit = metric.unit,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        )
+        if (graphData.average == null) {
+            AppSupportingMessage("No valid data for this metric in the completed portion of the month.")
+        } else {
+            Text(
+                "Average: ${formatNumber(graphData.average)} ${metric.unit}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (showBackButtons) {
+            Spacer(Modifier.height(8.dp))
+            BackAppButton(onBack)
+        }
+    }
+}
+
+@Composable
+fun MetricBarChart(
+    data: MetricGraphData,
+    unit: String,
+    modifier: Modifier = Modifier
+) {
+    val axisColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    val averageColor = MaterialTheme.colorScheme.tertiary
+    val barColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.62f)
+    val separatorColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)
+    val zeroColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.9f)
+    val tickTextColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val leftInset = 56.dp.toPx()
+            val rightInset = 12.dp.toPx()
+            val topInset = 20.dp.toPx()
+            val bottomInset = 4.dp.toPx()
+            val xLabelHeight = 20.dp.toPx()
+            val plotLeft = leftInset
+            val plotTop = topInset
+            val plotWidth = (size.width - leftInset - rightInset).coerceAtLeast(1f)
+            val plotHeight = (size.height - topInset - bottomInset - xLabelHeight).coerceAtLeast(1f)
+            val plotBottom = plotTop + plotHeight
+            val pointCount = data.points.size.coerceAtLeast(1)
+            val targetTickCount = responsiveYAxisTickCount(
+                plotWidth = plotWidth,
+                plotHeight = plotHeight,
+                daysInMonth = pointCount,
+                minimumGridSpacing = 48.dp.toPx()
+            )
+            val axisScale = niceYAxisScale(
+                values = data.axisValues.ifEmpty { listOf(data.yMin, data.yMax) },
+                includeZero = false,
+                targetTickCount = targetTickCount
+            )
+            val valueRange = (axisScale.max - axisScale.min).coerceAtLeast(0.000001)
+            fun yFor(value: Double): Float =
+                (plotTop + graphYFraction(value, axisScale.min, axisScale.max) * plotHeight).toFloat()
+
+            // Major grid lines establish the rounded y-axis scale behind the data.
+            axisScale.ticks.forEach { tick ->
+                val tickY = yFor(tick)
+                drawLine(
+                    gridColor,
+                    Offset(plotLeft, tickY),
+                    Offset(plotLeft + plotWidth, tickY),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+
+            // Draw the average first so a close daily bar remains visible.
+            data.average?.let { average ->
+                if (data.averageLineEndIndex >= 0) {
+                    val endIndex = data.averageLineEndIndex.coerceAtMost(pointCount - 1)
+                    val endX = dayCellBounds(plotWidth, pointCount, endIndex).second
+                    val averageY = yFor(average)
+                    drawLine(
+                        averageColor,
+                        Offset(plotLeft, averageY),
+                        Offset(plotLeft + endX, averageY),
+                        strokeWidth = 3.dp.toPx()
+                    )
+                }
+            }
+
+            data.barBaseline?.let { baseline ->
+                val baselineY = yFor(baseline)
+                data.points.forEachIndexed { index, point ->
+                    point.value?.let { value ->
+                        val valueY = yFor(value)
+                        val (left, right) = dayCellBounds(plotWidth, pointCount, index)
+                        val barHeight = kotlin.math.abs(valueY - baselineY)
+                        if (barHeight > 0f) {
+                            drawRect(
+                                color = barColor,
+                                topLeft = Offset(plotLeft + left, minOf(baselineY, valueY)),
+                                size = Size(right - left, barHeight)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Day separators distinguish adjacent cells without introducing gaps.
+            (1 until pointCount).forEach { boundaryIndex ->
+                val boundaryX = plotLeft + dayCellBounds(plotWidth, pointCount, boundaryIndex).first
+                drawLine(
+                    separatorColor,
+                    Offset(boundaryX, plotTop),
+                    Offset(boundaryX, plotBottom),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+
+            data.referenceLine?.let { referenceLine ->
+                val referenceY = yFor(referenceLine.value)
+                drawLine(
+                    zeroColor,
+                    Offset(plotLeft, referenceY),
+                    Offset(plotLeft + plotWidth, referenceY),
+                    strokeWidth = 1.5.dp.toPx(),
+                    pathEffect = if (referenceLine.isDashed) {
+                        PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))
+                    } else {
+                        null
+                    }
+                )
+            }
+
+            // Axes are drawn above the plot styling, followed by labels.
+            drawLine(axisColor, Offset(plotLeft, plotTop), Offset(plotLeft, plotBottom), strokeWidth = 1.dp.toPx())
+            drawLine(axisColor, Offset(plotLeft, plotBottom), Offset(plotLeft + plotWidth, plotBottom), strokeWidth = 1.dp.toPx())
+
+            val tickDays = setOf(1, 5, 10, 15, 20, 25, pointCount)
+            val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = tickTextColor
+                textAlign = Paint.Align.CENTER
+                textSize = 10.sp.toPx()
+            }
+            val yTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = tickTextColor
+                textAlign = Paint.Align.RIGHT
+                textSize = 10.sp.toPx()
+            }
+            drawIntoCanvas { canvas ->
+                axisScale.ticks.forEach { tick ->
+                    canvas.nativeCanvas.drawText(
+                        formatYAxisTick(tick, axisScale.step),
+                        plotLeft - 8.dp.toPx(),
+                        yFor(tick) + yTickPaint.textSize / 3f,
+                        yTickPaint
+                    )
+                }
+                data.points.forEachIndexed { index, point ->
+                    if (point.date.dayOfMonth in tickDays) {
+                        val (left, right) = dayCellBounds(plotWidth, pointCount, index)
+                        canvas.nativeCanvas.drawText(
+                            point.date.dayOfMonth.toString(),
+                            plotLeft + (left + right) / 2f,
+                            plotBottom + xLabelHeight * 0.72f,
+                            tickPaint
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun SettingsDialog(
     selectedThemePreset: ThemePreset,
     onThemeSelected: (ThemePreset) -> Unit,
     showBackButtons: Boolean,
-    targetCalorieDeficit: Double,
     onShowBackButtonsChanged: (Boolean) -> Unit,
-    onTargetCalorieDeficitChanged: (Double) -> Unit,
+    onDataManagement: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var targetText by remember(targetCalorieDeficit) { mutableStateOf(formatInputNumber(targetCalorieDeficit)) }
-    var targetError by remember { mutableStateOf<String?>(null) }
-
     AppAlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -2311,25 +3134,12 @@ fun SettingsDialog(
                             onCheckedChange = onShowBackButtonsChanged
                         )
                     }
-                    AppOutlinedTextField(
-                        value = targetText,
-                        onValueChange = { value ->
-                            targetText = value
-                            val target = parseDouble(value)?.takeIf { it > 0.0 }
-                            if (target == null) {
-                                targetError = "Enter a positive target calorie deficit."
-                            } else {
-                                targetError = null
-                                onTargetCalorieDeficitChanged(target)
-                            }
-                        },
-                        label = { Text("Target calorie deficit per day (kcal)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (targetError != null) {
-                        AppSupportingMessage(text = targetError!!, isError = true)
-                    }
+                }
+                AppDialogSection(title = "Data") {
+                    AppSecondaryButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onDataManagement
+                    ) { Text("Data Management") }
                 }
 
             }
@@ -2340,6 +3150,148 @@ fun SettingsDialog(
             }
         }
     )
+}
+
+@Composable
+fun DataManagementDialog(
+    manager: BackupManager,
+    onDismiss: () -> Unit,
+    onRestored: () -> Unit,
+    scope: CoroutineScope
+) {
+    var state by remember { mutableStateOf(manager.state()) }
+    var automaticEnabled by remember { mutableStateOf(manager.automaticEnabled()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var restoreUri by remember { mutableStateOf<Uri?>(null) }
+
+    fun runBackup(action: suspend () -> Unit) {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { action() }
+                error = null
+                state = manager.state()
+            } catch (exception: Exception) {
+                error = exception.message ?: "The backup operation failed."
+                state = manager.state()
+            }
+        }
+    }
+
+    val manualBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) runBackup { manager.writeManualBackup(uri) }
+    }
+    val restoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runBackup {
+                manager.validateBackup(uri)
+                withContext(Dispatchers.Main) { restoreUri = uri }
+            }
+        }
+    }
+    val directoryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                manager.setAutomaticDirectory(uri)
+                state = manager.state()
+                error = null
+            } catch (exception: Exception) {
+                error = exception.message ?: "The backup directory could not be selected."
+            }
+        }
+    }
+
+    AppAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Data Management", fontWeight = FontWeight.SemiBold) },
+        text = {
+            AppDialogBody {
+                AppDialogSection(title = "Backups") {
+                    AppButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { manualBackupLauncher.launch("CalorieLog-${LocalDate.now()}.zip") }
+                    ) { Text("Backup now") }
+                    AppSecondaryButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { restoreLauncher.launch(arrayOf("application/zip", "application/octet-stream")) }
+                    ) { Text("Restore from backup") }
+                }
+                AppDialogSection(title = "Automatic daily backup") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(if (automaticEnabled) "On" else "Off")
+                        Switch(
+                            checked = automaticEnabled,
+                            onCheckedChange = { enabled ->
+                                if (enabled && state.directoryUri == null) {
+                                    error = "Select an automatic backup location first."
+                                } else {
+                                    automaticEnabled = enabled
+                                    manager.setAutomaticEnabled(enabled)
+                                }
+                            }
+                        )
+                    }
+                    AppSecondaryButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { directoryLauncher.launch(null) }
+                    ) { Text("Automatic backup location") }
+                    Text(
+                        text = if (state.directoryUri == null) "Not selected" else "Location selected",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Last successful backup: ${state.lastSuccess ?: "Never"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!state.lastFailure.isNullOrBlank()) {
+                        Text(
+                            text = "Automatic backup failed: ${state.lastFailure}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+                if (error != null) {
+                    AppSupportingMessage(text = error!!, isError = true)
+                }
+            }
+        },
+        confirmButton = { AppTextButton(onClick = onDismiss) { Text("Close") } }
+    )
+
+    restoreUri?.let { uri ->
+        AppAlertDialog(
+            onDismissRequest = { restoreUri = null },
+            title = { Text("Restore application data?", fontWeight = FontWeight.SemiBold) },
+            text = { Text("Current CalorieLog data will be replaced. A safety backup will be created first.") },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppTextButton(onClick = { restoreUri = null }) { Text("Cancel") }
+                    AppButton(onClick = {
+                        restoreUri = null
+                        runBackup {
+                            manager.restore(uri)
+                            withContext(Dispatchers.Main) {
+                                onRestored()
+                                onDismiss()
+                            }
+                        }
+                    }) { Text("Restore") }
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -2758,9 +3710,11 @@ fun FoodDatabaseScreen(
 ) {
     val context = LocalContext.current
     val foodItems = remember(refresh) { repository.getFoodItems() }
+    val nutrients = remember { repository.getNutrients() }
     var selectedType by remember { mutableStateOf(FoodItemType.FOOD) }
     val visibleFoodItems = filterFoodItemsByType(foodItems, selectedType)
     var message by remember { mutableStateOf<String?>(null) }
+    var selectedFoodItemForDialog by remember { mutableStateOf<FoodItem?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
@@ -2787,7 +3741,12 @@ fun FoodDatabaseScreen(
                 val csvText = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
                 val result = repository.importFoodDatabaseFromCsv(csvText)
                 val errorText = if (result.errors.isEmpty()) "" else " ${result.errors.size} value warnings."
-                message = "Food database replaced: ${result.inserted} items, ${result.skipped} skipped.$errorText"
+                val duplicateErrors = result.errors.filter { it.startsWith("Duplicate item name:") }
+                message = if (duplicateErrors.isNotEmpty()) {
+                    "Import rejected: ${duplicateErrors.joinToString()}"
+                } else {
+                    "Food database replaced: ${result.inserted} items, ${result.skipped} skipped.$errorText"
+                }
                 onChanged()
             } catch (e: Exception) {
                 message = "Import failed: ${e.message ?: "unknown error"}"
@@ -2826,7 +3785,10 @@ fun FoodDatabaseScreen(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     visibleFoodItems.forEach { item ->
-                        AppListItemCard(modifier = Modifier.fillMaxWidth()) {
+                        AppListItemCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { selectedFoodItemForDialog = item }
+                        ) {
                             Column(Modifier.weight(1f)) {
                                 Text(item.name, fontWeight = FontWeight.Bold)
                                 Text("Unit: ${item.defaultUnit}")
@@ -2841,6 +3803,17 @@ fun FoodDatabaseScreen(
                 }
             }
         }
+    }
+
+    selectedFoodItemForDialog?.let { item ->
+        val foodNutrients = remember(item.id) { repository.getFoodNutrients(item.id) }
+        NutrientDetailsDialog(
+            title = item.name,
+            subtitle = foodItemDetailsSubtitle(item),
+            nutrients = nutrients,
+            values = foodNutrients,
+            onDismiss = { selectedFoodItemForDialog = null }
+        )
     }
 }
 
@@ -2925,8 +3898,12 @@ fun AddFoodItemScreen(
                 val amounts = nutrients.associate { nutrient ->
                     nutrient.id to (parseDouble(fields[nutrient.id]!!.value) ?: 0.0)
                 }
-                repository.addFoodItem(name, unit.ifBlank { "unit" }, amounts, itemType)
-                onSaved()
+                if (repository.findFoodItemWithNormalizedName(name) != null) {
+                    error = "An item with this name already exists."
+                } else {
+                    repository.addFoodItem(name, unit.ifBlank { "unit" }, amounts, itemType)
+                    onSaved()
+                }
             }
         }) { Text("Save food item") }
     }
@@ -3037,8 +4014,12 @@ fun EditFoodItemScreen(
                 val amounts = nutrients.associate { nutrient ->
                     nutrient.id to (parseDouble(fields[nutrient.id]!!.value) ?: 0.0)
                 }
-                repository.updateFoodItem(foodItemId, name, unit.ifBlank { "unit" }, amounts, itemType)
-                onSaved()
+                if (repository.findFoodItemWithNormalizedName(name, excludingId = foodItemId) != null) {
+                    error = "An item with this name already exists."
+                } else {
+                    repository.updateFoodItem(foodItemId, name, unit.ifBlank { "unit" }, amounts, itemType)
+                    onSaved()
+                }
             }
         }) { Text("Save changes") }
     }
@@ -3085,6 +4066,25 @@ fun SummaryLine(label: String, value: Double?, unit: String) {
     Row(Modifier.fillMaxWidth()) {
         Text(label, modifier = Modifier.weight(1f))
         Text(value?.let { "${formatNumber(it)} $unit" } ?: "Unavailable")
+    }
+}
+
+@Composable
+fun MonthlyMetricLine(
+    label: String,
+    value: Double? = null,
+    unit: String = "",
+    valueText: String? = null,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, modifier = Modifier.weight(1f))
+        Text(valueText ?: value?.let { "${formatNumber(it)} $unit" } ?: "Unavailable")
     }
 }
 
@@ -3144,18 +4144,125 @@ fun NutrientSourceContributionDialog(
 }
 
 @Composable
-fun DailyEntryNutrientDialog(
+fun DailyEntryActionsDialog(
     entry: DailyEntry,
+    onCopyToToday: () -> Unit,
+    onCopyToAnotherDay: () -> Unit,
+    onAddToDatabase: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AppAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(entry.name, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(0.dp)
+            ) {
+                AppTextButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onCopyToToday
+                ) { Text("Copy to today") }
+                AppTextButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onCopyToAnotherDay
+                ) { Text("Copy to another day") }
+                AppTextButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onAddToDatabase
+                ) { Text("Add to database") }
+            }
+        },
+        confirmButton = { AppTextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun DatabaseCategoryDialog(
+    entry: DailyEntry,
+    onCategorySelected: (FoodItemType) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AppAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add to database", fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Save ${entry.name} as:")
+                AppTextButton(onClick = { onCategorySelected(FoodItemType.FOOD) }) { Text("Food") }
+                AppTextButton(onClick = { onCategorySelected(FoodItemType.BEVERAGE) }) { Text("Beverage") }
+            }
+        },
+        confirmButton = { AppTextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun DatabaseNameConflictDialog(
+    onRenameCopy: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AppAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Item already exists", fontWeight = FontWeight.SemiBold) },
+        text = { Text("An item with this name already exists in the food database.") },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppTextButton(onClick = onDismiss) { Text("Cancel") }
+                AppTextButton(onClick = onRenameCopy) { Text("Rename copy") }
+            }
+        }
+    )
+}
+
+@Composable
+fun RenameDatabaseCopyDialog(
+    name: String,
+    error: String?,
+    onNameChanged: (String) -> Unit,
+    onSave: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AppAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rename copy", fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppOutlinedTextField(
+                    value = name,
+                    onValueChange = onNameChanged,
+                    label = { Text("Name") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (error != null) {
+                    AppSupportingMessage(text = error, isError = true)
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppTextButton(onClick = onDismiss) { Text("Cancel") }
+                AppTextButton(onClick = onSave) { Text("Save") }
+            }
+        }
+    )
+}
+
+@Composable
+fun NutrientDetailsDialog(
+    title: String,
+    subtitle: String,
     nutrients: List<Nutrient>,
+    values: Map<Long, Double>,
     onDismiss: () -> Unit
 ) {
     AppAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(entry.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 Text(
-                    formatEntryAmount(entry.quantity, entry.unit),
+                    subtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -3166,7 +4273,7 @@ fun DailyEntryNutrientDialog(
                 AppDialogSection(title = "Nutrients") {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         nutrients.forEach { nutrient ->
-                            NutrientLine(nutrient, entry.nutrients[nutrient.id] ?: 0.0)
+                            NutrientLine(nutrient, values[nutrient.id] ?: 0.0)
                         }
                     }
                 }
@@ -3215,6 +4322,9 @@ fun formatEntryAmount(quantity: Double, unit: String): String {
     return "$q $cleanUnit"
 }
 
+fun foodItemDetailsSubtitle(item: FoodItem): String =
+    "Per ${formatEntryAmount(1.0, item.defaultUnit)}"
+
 fun pluralizeSimple(word: String): String {
     return when (word.lowercase()) {
         "piece" -> "pieces"
@@ -3223,6 +4333,21 @@ fun pluralizeSimple(word: String): String {
         "egg" -> "eggs"
         else -> "${word}s"
     }
+}
+
+@Composable
+fun DailyEntryNutrientDialog(
+    entry: DailyEntry,
+    nutrients: List<Nutrient>,
+    onDismiss: () -> Unit
+) {
+    NutrientDetailsDialog(
+        title = entry.name,
+        subtitle = formatEntryAmount(entry.quantity, entry.unit),
+        nutrients = nutrients,
+        values = entry.nutrients,
+        onDismiss = onDismiss
+    )
 }
 
 @Composable
@@ -3242,12 +4367,11 @@ fun formatNumber(value: Double): String {
     }
 }
 
-fun formatTargetEquivalent(value: Double): String = "%.1f".format(Locale.US, value)
-
-fun formatTargetEquivalentsLine(targetCalorieDeficit: Double, equivalents: Double?, elapsedCalendarDays: Int): String =
-    "Deficit eq. (" + formatNumber(targetCalorieDeficit) + " kcal): " +
-        (equivalents?.let { formatTargetEquivalent(it) } ?: "Unavailable") +
-        " / " + elapsedCalendarDays
+fun formatBodyFatEquivalentGrams(value: Double?): String {
+    if (value == null) return "Unavailable"
+    val rounded = kotlin.math.round(value).toLong()
+    return "$rounded g"
+}
 
 fun formatInputNumber(value: Double?): String {
     if (value == null) return ""
