@@ -1356,13 +1356,11 @@ fun screenAfterBack(screen: Screen): Screen = when (screen) {
 }
 
 fun addDatabaseItemTitle(itemType: FoodItemType): String =
-    if (itemType == FoodItemType.BEVERAGE) "Add Beverages" else "Add Food"
+    if (itemType == FoodItemType.BEVERAGE) "Add beverages" else "Add food"
 
-enum class ThemePreset {
-    Forest,
-    Forest4,
-    CoolBlueGray,
-    CoolBlueGray4
+enum class ThemePreset(val displayName: String) {
+    Turquoise("Turquoise"),
+    Blue("Blue")
 }
 
 enum class SummaryMode {
@@ -1609,38 +1607,38 @@ const val SETTINGS_PREFS_NAME = "calorie_log_settings"
 const val THEME_PRESET_PREFS_KEY = "theme_preset"
 const val SHOW_BACK_BUTTONS_PREFS_KEY = "show_back_buttons"
 
-fun themePresetFromStoredName(storedName: String?): ThemePreset = when (storedName) {
-    ThemePreset.Forest.name -> ThemePreset.Forest
-    ThemePreset.Forest4.name -> ThemePreset.Forest4
-    ThemePreset.CoolBlueGray.name -> ThemePreset.CoolBlueGray
-    ThemePreset.CoolBlueGray4.name -> ThemePreset.CoolBlueGray4
-    "Forest3", "ForestDark" -> ThemePreset.Forest4
-    "CoolBlueGray3", "CoolBlueGrayDark" -> ThemePreset.CoolBlueGray4
-    "MintLight", "Yazio", "YazioLight", "Yazio Light", "Sage" -> ThemePreset.CoolBlueGray
-    else -> ThemePreset.Forest
+fun themePresetFromStoredName(storedName: String?): ThemePreset = when (
+    storedName?.trim()?.lowercase(Locale.ROOT)
+) {
+    "turquoise", "forest", "forest4", "forest3", "forestdark" -> ThemePreset.Turquoise
+    "blue", "coolbluegray", "coolbluegray4", "coolbluegray3", "coolbluegraydark",
+    "mintlight", "yazio", "yaziolight", "yazio light", "sage" -> ThemePreset.Blue
+    else -> ThemePreset.Turquoise
 }
 
-private fun ThemePreset.displayName(): String = when (this) {
-    ThemePreset.Forest -> "Forest"
-    ThemePreset.Forest4 -> "Forest 4"
-    ThemePreset.CoolBlueGray -> "Cool Blue Gray"
-    ThemePreset.CoolBlueGray4 -> "Cool Blue Gray 4"
-}
+fun canonicalThemePresetStoredName(storedName: String?): String =
+    themePresetFromStoredName(storedName).name
 
 private fun loadSavedThemePreset(context: Context): ThemePreset {
     val storedName = context
         .getSharedPreferences(SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
         .getString(THEME_PRESET_PREFS_KEY, null)
-    return themePresetFromStoredName(storedName)
+    val preset = themePresetFromStoredName(storedName)
+    if (storedName != null && storedName != preset.name) {
+        saveThemePreset(context, preset)
+    }
+    return preset
 }
 
 private fun saveThemePreset(context: Context, preset: ThemePreset) {
     context
         .getSharedPreferences(SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
         .edit()
-        .putString(THEME_PRESET_PREFS_KEY, preset.name)
+        .putString(THEME_PRESET_PREFS_KEY, themePresetStoredName(preset))
         .apply()
 }
+
+fun themePresetStoredName(preset: ThemePreset): String = preset.name
 
 private fun loadShowBackButtons(context: Context): Boolean {
     return context
@@ -1656,103 +1654,122 @@ private fun saveShowBackButtons(context: Context, show: Boolean) {
         .apply()
 }
 
-private fun colorSchemeForTheme(preset: ThemePreset): ColorScheme = when (preset) {
-    ThemePreset.Forest -> lightColorScheme(
-        primary = Color(0xFF3E6655),
+data class CalorieLogPalette(
+    val colorScheme: ColorScheme,
+    val mainTitleBackground: Color,
+    val mainTitleBorder: Color,
+    val mainPrimaryBackground: Color,
+    val mainPrimaryBorder: Color,
+    val mainSecondaryBackground: Color,
+    val mainSecondaryBorder: Color,
+    val nutritionalPanelBackground: Color,
+    val listItemBackground: Color,
+    val editButtonColor: Color,
+    val deleteButtonColor: Color
+)
+
+fun colorSchemeForTheme(preset: ThemePreset): ColorScheme = when (preset) {
+    ThemePreset.Turquoise -> lightColorScheme(
+        primary = Color(0xFF317B86),
         onPrimary = Color(0xFFFFFFFF),
-        primaryContainer = Color(0xFFD3ECDC),
-        onPrimaryContainer = Color(0xFF112018),
-        secondary = Color(0xFF586159),
-        onSecondary = Color(0xFFFFFFFF),
-        secondaryContainer = Color(0xFFDCE5DB),
-        onSecondaryContainer = Color(0xFF161E17),
-        tertiary = Color(0xFF6A5D47),
+        primaryContainer = Color(0xFFC0D6DA),
+        onPrimaryContainer = Color(0xFF172D31),
+        secondary = Color(0xFF4FA8B8),
+        onSecondary = Color(0xFF10282B),
+        secondaryContainer = Color(0xFFD8E8EA),
+        onSecondaryContainer = Color(0xFF1B2C2F),
+        tertiary = Color(0xFF477F89),
         onTertiary = Color(0xFFFFFFFF),
-        background = Color(0xFFE6EDE4),
-        onBackground = Color(0xFF181D19),
-        surface = Color(0xFFFCFEFA),
-        onSurface = Color(0xFF181D19),
-        surfaceVariant = Color(0xFFD1DBCE),
-        onSurfaceVariant = Color(0xFF434941),
-        outline = Color(0xFF73796F),
-        error = Color(0xFFBA1A1A),
+        tertiaryContainer = Color(0xFFD4E5E8),
+        onTertiaryContainer = Color(0xFF172D31),
+        background = Color(0xFFF3F7F8),
+        onBackground = Color(0xFF182326),
+        surface = Color(0xFFFCFEFE),
+        onSurface = Color(0xFF182326),
+        surfaceVariant = Color(0xFFE2EBED),
+        onSurfaceVariant = Color(0xFF46575A),
+        outline = Color(0xFF748589),
+        outlineVariant = Color(0xFFD1DDDF),
+        error = Color(0xFFA34448),
         onError = Color(0xFFFFFFFF),
-        errorContainer = Color(0xFFFFDAD6),
-        onErrorContainer = Color(0xFF410002)
+        errorContainer = Color(0xFFF6DEDE),
+        onErrorContainer = Color(0xFF3E1415)
     )
-    ThemePreset.CoolBlueGray -> lightColorScheme(
-        primary = Color(0xFF2B7EA8),
+    ThemePreset.Blue -> lightColorScheme(
+        primary = Color(0xFF3B5E99),
         onPrimary = Color(0xFFFFFFFF),
-        primaryContainer = Color(0xFFC9E6F4),
-        onPrimaryContainer = Color(0xFF0B2E40),
-        secondary = Color(0xFF65717A),
+        primaryContainer = Color(0xFFC0CADA),
+        onPrimaryContainer = Color(0xFF18283E),
+        secondary = Color(0xFF4F78B8),
         onSecondary = Color(0xFFFFFFFF),
-        secondaryContainer = Color(0xFFD9E0E6),
-        onSecondaryContainer = Color(0xFF171A1C),
-        tertiary = Color(0xFF6D7BC8),
+        secondaryContainer = Color(0xFFDDE5F1),
+        onSecondaryContainer = Color(0xFF1D2A3C),
+        tertiary = Color(0xFF536E9F),
         onTertiary = Color(0xFFFFFFFF),
-        tertiaryContainer = Color(0xFFDDE1FF),
-        onTertiaryContainer = Color(0xFF1D2A63),
-        background = Color(0xFFE2E4E9),
-        onBackground = Color(0xFF171A1C),
-        surface = Color(0xFFF7F8FA),
-        onSurface = Color(0xFF171A1C),
-        surfaceVariant = Color(0xFFECEFF4),
-        onSurfaceVariant = Color(0xFF59616A),
-        outline = Color(0xFFA7AFB8),
-        outlineVariant = Color(0xFFD2D7DD),
-        error = Color(0xFFBA1A1A),
+        tertiaryContainer = Color(0xFFD9E2EF),
+        onTertiaryContainer = Color(0xFF1A2A42),
+        background = Color(0xFFF3F6FA),
+        onBackground = Color(0xFF1A222C),
+        surface = Color(0xFFFCFDFF),
+        onSurface = Color(0xFF1B2430),
+        surfaceVariant = Color(0xFFE0E7F0),
+        onSurfaceVariant = Color(0xFF455263),
+        outline = Color(0xFF7A8797),
+        outlineVariant = Color(0xFFD1D9E3),
+        error = Color(0xFFA04458),
         onError = Color(0xFFFFFFFF),
-        errorContainer = Color(0xFFFFDAD6),
-        onErrorContainer = Color(0xFF410002)
+        errorContainer = Color(0xFFF5DEE4),
+        onErrorContainer = Color(0xFF3B1720)
     )
-    ThemePreset.Forest4 -> darkColorScheme(
-        primary = Color(0xFF67C49A),
-        onPrimary = Color(0xFF0D2117),
-        primaryContainer = Color(0xFF285943),
-        onPrimaryContainer = Color(0xFFD5F5E2),
-        secondary = Color(0xFFA8B8AE),
-        onSecondary = Color(0xFF17221C),
-        secondaryContainer = Color(0xFF33473C),
-        onSecondaryContainer = Color(0xFFE0ECE4),
-        tertiary = Color(0xFFA99BE0),
-        onTertiary = Color(0xFF211A3C),
-        background = Color(0xFF1B2921),
-        onBackground = Color(0xFFF2F6F3),
-        surface = Color(0xFF26362D),
-        onSurface = Color(0xFFF2F6F3),
-        surfaceVariant = Color(0xFF33473C),
-        onSurfaceVariant = Color(0xFFCBD5CE),
-        outline = Color(0xFF718078),
-        outlineVariant = Color(0xFF405148),
-        error = Color(0xFFFFB4AB),
-        onError = Color(0xFF690005),
-        errorContainer = Color(0xFF93000A),
-        onErrorContainer = Color(0xFFFFDAD6)
+}
+
+private fun blendSrgb(base: Color, tint: Color, tintFraction: Float): Color {
+    val baseArgb = base.toArgb()
+    val tintArgb = tint.toArgb()
+    fun channel(shift: Int): Int {
+        val baseValue = (baseArgb ushr shift) and 0xFF
+        val tintValue = (tintArgb ushr shift) and 0xFF
+        return (baseValue * (1f - tintFraction) + tintValue * tintFraction).roundToInt()
+    }
+    return Color(
+        red = channel(16) / 255f,
+        green = channel(8) / 255f,
+        blue = channel(0) / 255f,
+        alpha = base.alpha
     )
-    ThemePreset.CoolBlueGray4 -> darkColorScheme(
-        primary = Color(0xFF69B5DE),
-        onPrimary = Color(0xFF102431),
-        primaryContainer = Color(0xFF284F68),
-        onPrimaryContainer = Color(0xFFD7EFFC),
-        secondary = Color(0xFFBAC5D0),
-        onSecondary = Color(0xFF1B222A),
-        secondaryContainer = Color(0xFF3A4654),
-        onSecondaryContainer = Color(0xFFE0E7EE),
-        tertiary = Color(0xFF9CA8F0),
-        onTertiary = Color(0xFF20295B),
-        background = Color(0xFF171A1F),
-        onBackground = Color(0xFFF3F5F8),
-        surface = Color(0xFF232831),
-        onSurface = Color(0xFFF3F5F8),
-        surfaceVariant = Color(0xFF2E3540),
-        onSurfaceVariant = Color(0xFFBAC2CC),
-        outline = Color(0xFF737D89),
-        outlineVariant = Color(0xFF3D4652),
-        error = Color(0xFFFFB4AB),
-        onError = Color(0xFF690005),
-        errorContainer = Color(0xFF93000A),
-        onErrorContainer = Color(0xFFFFDAD6)
+}
+
+fun calorieLogPaletteForTheme(preset: ThemePreset): CalorieLogPalette {
+    val referenceAccent = when (preset) {
+        ThemePreset.Turquoise -> Color(0xFF4FA8B8)
+        ThemePreset.Blue -> Color(0xFF4F78B8)
+    }
+    val scheme = colorSchemeForTheme(preset)
+    fun tintGray(gray: Int) = blendSrgb(Color(gray), referenceAccent, 0.25f)
+    val blueCardReference = Color(0xFFDDE5F1)
+    val isBlue = preset == ThemePreset.Blue
+    return CalorieLogPalette(
+        colorScheme = scheme,
+        mainTitleBackground = if (isBlue) blendSrgb(blueCardReference, referenceAccent, 0.45f)
+            else tintGray(0xFFB8B8B8.toInt()),
+        mainTitleBorder = if (isBlue) blendSrgb(blueCardReference, referenceAccent, 0.60f)
+            else tintGray(0xFFA1A1A1.toInt()),
+        mainPrimaryBackground = if (isBlue) blendSrgb(blueCardReference, referenceAccent, 0.25f)
+            else tintGray(0xFFD0D0D0.toInt()),
+        mainPrimaryBorder = if (isBlue) blendSrgb(blueCardReference, referenceAccent, 0.35f)
+            else tintGray(0xFFB8B8B8.toInt()),
+        mainSecondaryBackground = if (isBlue) blueCardReference
+            else tintGray(0xFFE5E5E5.toInt()),
+        mainSecondaryBorder = if (isBlue) blendSrgb(blueCardReference, referenceAccent, 0.10f)
+            else tintGray(0xFFCFCFCF.toInt()),
+        nutritionalPanelBackground = Color(0xFFF3F4F5),
+        listItemBackground = scheme.secondaryContainer,
+        editButtonColor = scheme.primary,
+        deleteButtonColor = blendSrgb(
+            referenceAccent,
+            if (preset == ThemePreset.Turquoise) Color(0xFF182326) else Color(0xFF1A222C),
+            0.36f
+        )
     )
 }
 
@@ -1764,17 +1781,8 @@ fun CalorieLogTheme(
 ) {
     val view = LocalView.current
     val activity = view.context as? Activity
-    val initialSystemBars = remember(activity) {
-        activity?.let { currentActivity ->
-            val controller = WindowCompat.getInsetsController(currentActivity.window, view)
-            InitialSystemBars(
-                statusBarColor = currentActivity.window.statusBarColor,
-                lightStatusBars = controller.isAppearanceLightStatusBars,
-                lightNavigationBars = controller.isAppearanceLightNavigationBars
-            )
-        }
-    }
-    val colorScheme = colorSchemeForTheme(themePreset)
+    val palette = calorieLogPaletteForTheme(themePreset)
+    val colorScheme = palette.colorScheme
 
     SideEffect {
         val currentActivity = activity ?: return@SideEffect
@@ -1784,29 +1792,14 @@ fun CalorieLogTheme(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
-        if (themePreset == ThemePreset.Forest4 ||
-            themePreset == ThemePreset.CoolBlueGray4
-        ) {
-            window.statusBarColor = colorScheme.background.toArgb()
-            controller.isAppearanceLightStatusBars = false
-            controller.isAppearanceLightNavigationBars = false
-        } else {
-            initialSystemBars?.let { initial ->
-                window.statusBarColor = initial.statusBarColor
-                controller.isAppearanceLightStatusBars = initial.lightStatusBars
-                controller.isAppearanceLightNavigationBars = initial.lightNavigationBars
-            }
-        }
+        window.statusBarColor = colorScheme.background.toArgb()
+        controller.isAppearanceLightStatusBars = true
+        controller.isAppearanceLightNavigationBars = true
     }
 
     CompositionLocalProvider(
-        LocalEntryCardColor provides if (
-            themePreset != ThemePreset.Forest
-        ) {
-            colorScheme.secondaryContainer
-        } else {
-            null
-        }
+        LocalEntryCardColor provides palette.listItemBackground,
+        LocalAppPalette provides palette
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
@@ -1823,13 +1816,10 @@ fun CalorieLogTheme(
     }
 }
 
-private data class InitialSystemBars(
-    val statusBarColor: Int,
-    val lightStatusBars: Boolean,
-    val lightNavigationBars: Boolean
-)
-
 private val LocalEntryCardColor = staticCompositionLocalOf<Color?> { null }
+private val LocalAppPalette = staticCompositionLocalOf {
+    calorieLogPaletteForTheme(ThemePreset.Turquoise)
+}
 
 private val AppSectionPadding = 16.dp
 private val AppSectionSpacing = 12.dp
@@ -1860,13 +1850,14 @@ fun AppCard(
 fun AppSectionCard(
     title: String,
     modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
     subtitle: String? = null,
     headerTrailingContent: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     AppCard(
         modifier = modifier,
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = containerColor,
         borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.20f)
     ) {
         Column(
@@ -1950,12 +1941,17 @@ private val AppPrimaryButtonMinHeight = 42.dp
 private val AppTextButtonMinHeight = 38.dp
 private val AppButtonContentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
 private val AppTextButtonContentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+private val MainTopBoxHeight = 42.dp
 
 @Composable
 fun AppButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    contentPadding: PaddingValues = AppButtonContentPadding,
+    containerColor: Color = MaterialTheme.colorScheme.primary,
+    contentColor: Color = MaterialTheme.colorScheme.onPrimary,
+    border: BorderStroke? = null,
     content: @Composable RowScope.() -> Unit
 ) {
     Button(
@@ -1970,10 +1966,11 @@ fun AppButton(
             hoveredElevation = 0.dp,
             disabledElevation = 0.dp
         ),
-        contentPadding = AppButtonContentPadding,
+        contentPadding = contentPadding,
+        border = border,
         colors = ButtonDefaults.buttonColors(
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
+            containerColor = containerColor,
+            contentColor = contentColor,
             disabledContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
             disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
         ),
@@ -1986,6 +1983,10 @@ fun AppSecondaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    contentPadding: PaddingValues = AppButtonContentPadding,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    borderColor: Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
     content: @Composable RowScope.() -> Unit
 ) {
     OutlinedButton(
@@ -1993,20 +1994,13 @@ fun AppSecondaryButton(
         modifier = modifier.defaultMinSize(minHeight = AppPrimaryButtonMinHeight),
         enabled = enabled,
         shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(
-            1.dp,
-            if (enabled) {
-                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-            } else {
-                MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
-            }
-        ),
-        contentPadding = AppButtonContentPadding,
+        border = BorderStroke(1.dp, borderColor),
+        contentPadding = contentPadding,
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            disabledContainerColor = MaterialTheme.colorScheme.surface,
-            disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+            containerColor = containerColor,
+            contentColor = contentColor,
+            disabledContainerColor = containerColor,
+            disabledContentColor = contentColor.copy(alpha = 0.38f)
         ),
         content = content
     )
@@ -2017,6 +2011,7 @@ fun AppTextButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    contentColor: Color = MaterialTheme.colorScheme.primary,
     content: @Composable RowScope.() -> Unit
 ) {
     TextButton(
@@ -2026,7 +2021,7 @@ fun AppTextButton(
         shape = MaterialTheme.shapes.small,
         contentPadding = AppTextButtonContentPadding,
         colors = ButtonDefaults.textButtonColors(
-            contentColor = MaterialTheme.colorScheme.primary,
+            contentColor = contentColor,
             disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
         ),
         content = content
@@ -2134,9 +2129,91 @@ private val AppFormSectionFieldSpacing = 12.dp
 private val AppDialogSectionSpacing = 12.dp
 
 @Composable
+fun AppMainStyledTitle(title: String) {
+    val palette = LocalAppPalette.current
+    Surface(
+        modifier = Modifier.height(MainTopBoxHeight),
+        shape = MaterialTheme.shapes.medium,
+        color = palette.mainTitleBackground,
+        border = BorderStroke(1.dp, palette.mainTitleBorder)
+    ) {
+        Box(
+            modifier = Modifier.height(MainTopBoxHeight).padding(horizontal = 14.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+fun AppMainStyledHeading(title: String, subtitle: String? = null) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        AppMainStyledTitle(title)
+        if (subtitle != null) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+fun AppMainPrimaryButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = AppButtonContentPadding,
+    content: @Composable RowScope.() -> Unit
+) {
+    val palette = LocalAppPalette.current
+    AppButton(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        contentPadding = contentPadding,
+        containerColor = palette.mainPrimaryBackground,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, palette.mainPrimaryBorder),
+        content = content
+    )
+}
+
+@Composable
+fun AppMainSecondaryButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = AppButtonContentPadding,
+    content: @Composable RowScope.() -> Unit
+) {
+    val palette = LocalAppPalette.current
+    AppSecondaryButton(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        contentPadding = contentPadding,
+        containerColor = palette.mainSecondaryBackground,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        borderColor = palette.mainSecondaryBorder,
+        content = content
+    )
+}
+
+@Composable
 fun AppFormScreen(
     title: String,
     subtitle: String? = null,
+    mainStyledTitle: Boolean = false,
     onBack: () -> Unit,
     showBackButtons: Boolean,
     content: @Composable ColumnScope.() -> Unit
@@ -2147,7 +2224,11 @@ fun AppFormScreen(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(AppFormScreenSpacing)
     ) {
-        Header(title, subtitle)
+        if (mainStyledTitle) {
+            AppMainStyledHeading(title, subtitle)
+        } else {
+            Header(title, subtitle)
+        }
         if (showBackButtons) {
             BackAppButton(onBack)
         }
@@ -2322,10 +2403,6 @@ fun CalorieLogApp(repository: CalorieRepository) {
                         onAddMeal = { screen = Screen.AddIndividualMeal },
                         onSkipDay = { screen = Screen.SkipDay },
                         onCaloriesUsed = { screen = Screen.CaloriesUsed },
-                        onClearCaloriesUsed = {
-                            repository.clearCaloriesUsed(selectedDate.toString())
-                            refresh++
-                        },
                         onFoodDb = { screen = Screen.FoodDatabase },
                         onThemeSelected = { preset ->
                             selectedThemePreset = preset
@@ -2483,6 +2560,15 @@ fun Header(title: String, subtitle: String? = null) {
     Spacer(Modifier.height(8.dp))
 }
 
+fun formatSelectedDateLabel(selectedDate: LocalDate, today: LocalDate): String {
+    val dateString = selectedDate.toString()
+    return when (selectedDate) {
+        today -> "$dateString (Today)"
+        today.minusDays(1) -> "$dateString (Yesterday)"
+        else -> dateString
+    }
+}
+
 @Composable
 fun TodayScreen(
     repository: CalorieRepository,
@@ -2504,7 +2590,6 @@ fun TodayScreen(
     onAddMeal: () -> Unit,
     onSkipDay: () -> Unit,
     onCaloriesUsed: () -> Unit,
-    onClearCaloriesUsed: () -> Unit,
     onFoodDb: () -> Unit,
     onDataManagement: () -> Unit,
     onThemeSelected: (ThemePreset) -> Unit,
@@ -2515,6 +2600,15 @@ fun TodayScreen(
 ) {
     val context = LocalContext.current
     val dateString = selectedDate.toString()
+    val dateLabel = formatSelectedDateLabel(selectedDate, LocalDate.now())
+    val palette = LocalAppPalette.current
+    val titleGray = palette.mainTitleBackground
+    val actionGray = palette.mainPrimaryBackground
+    val secondaryGray = palette.mainSecondaryBackground
+    val titleGrayBorder = palette.mainTitleBorder
+    val actionGrayBorder = palette.mainPrimaryBorder
+    val secondaryGrayBorder = palette.mainSecondaryBorder
+    val upperSectionContent = MaterialTheme.colorScheme.onSurface
     val nutrients = remember(refresh) { repository.getNutrients() }
     val entries = remember(refresh, dateString) { repository.getEntriesForDate(dateString) }
     val skippedComment = remember(refresh, dateString) { repository.getSkippedDayComment(dateString) }
@@ -2573,47 +2667,124 @@ fun TodayScreen(
     }
 
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-        Header("Calorie Log", dateString)
-
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End
+            modifier = Modifier.fillMaxWidth().height(MainTopBoxHeight),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            AppTextButton(onClick = { showSettingsDialog = true }) { Text("Settings") }
+            Surface(
+                modifier = Modifier.height(MainTopBoxHeight),
+                shape = MaterialTheme.shapes.medium,
+                color = titleGray,
+                border = BorderStroke(1.dp, titleGrayBorder)
+            ) {
+                Box(
+                    modifier = Modifier.height(MainTopBoxHeight).padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "Calorie Logger",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = upperSectionContent
+                    )
+                }
+            }
+            AppSecondaryButton(
+                onClick = { showSettingsDialog = true },
+                modifier = Modifier.height(MainTopBoxHeight),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                containerColor = secondaryGray,
+                contentColor = upperSectionContent,
+                borderColor = secondaryGrayBorder
+            ) {
+                Text("Settings", style = MaterialTheme.typography.labelLarge)
+            }
         }
 
+        Spacer(Modifier.height(6.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.fillMaxWidth().height(MainTopBoxHeight),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            AppSecondaryButton(onClick = onPreviousDay) { Text("<") }
-            AppTextButton(onClick = onToday) { Text("Today") }
-            AppSecondaryButton(onClick = onNextDay) { Text(">") }
+            AppSecondaryButton(
+                onClick = onPreviousDay,
+                modifier = Modifier.weight(1f).height(MainTopBoxHeight),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                containerColor = secondaryGray,
+                contentColor = upperSectionContent,
+                borderColor = secondaryGrayBorder
+            ) {
+                Text("<", style = MaterialTheme.typography.bodyLarge, color = upperSectionContent)
+            }
+            AppSecondaryButton(
+                onClick = onToday,
+                modifier = Modifier.weight(1f).height(MainTopBoxHeight),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                containerColor = secondaryGray,
+                contentColor = upperSectionContent,
+                borderColor = secondaryGrayBorder
+            ) {
+                Text("Today", style = MaterialTheme.typography.bodyLarge, color = upperSectionContent)
+            }
+            AppSecondaryButton(
+                onClick = onNextDay,
+                modifier = Modifier.weight(1f).height(MainTopBoxHeight),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                containerColor = secondaryGray,
+                contentColor = upperSectionContent,
+                borderColor = secondaryGrayBorder
+            ) {
+                Text(">", style = MaterialTheme.typography.bodyLarge, color = upperSectionContent)
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Surface(
+            modifier = Modifier.fillMaxWidth().height(MainTopBoxHeight),
+            shape = MaterialTheme.shapes.medium,
+            color = secondaryGray,
+            border = BorderStroke(1.dp, secondaryGrayBorder)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = dateLabel,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = upperSectionContent,
+                    maxLines = 1
+                )
+            }
         }
 
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AppButton(onClick = onAddFood) { Text("Add food") }
-            AppButton(onClick = onAddBeverages) { Text("Add beverages") }
-            AppButton(onClick = onAddMeal) { Text("Add meal") }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AppButton(onClick = onAddFood, modifier = Modifier.weight(1f).height(MainTopBoxHeight), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp), containerColor = actionGray, contentColor = upperSectionContent, border = BorderStroke(1.dp, actionGrayBorder)) {
+                Text("Add food", style = MaterialTheme.typography.bodyLarge, maxLines = 1, softWrap = false)
+            }
+            AppButton(onClick = onAddBeverages, modifier = Modifier.weight(1f).height(MainTopBoxHeight), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp), containerColor = actionGray, contentColor = upperSectionContent, border = BorderStroke(1.dp, actionGrayBorder)) {
+                Text("Add drink", style = MaterialTheme.typography.bodyLarge, maxLines = 1, softWrap = false)
+            }
+            AppButton(onClick = onAddMeal, modifier = Modifier.weight(1f).height(MainTopBoxHeight), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp), containerColor = actionGray, contentColor = upperSectionContent, border = BorderStroke(1.dp, actionGrayBorder)) {
+                Text("Add meal", style = MaterialTheme.typography.bodyLarge, maxLines = 1, softWrap = false)
+            }
         }
         if (copyMessage != null) {
             Spacer(Modifier.height(4.dp))
             Text(copyMessage!!, style = MaterialTheme.typography.bodySmall)
         }
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AppSecondaryButton(onClick = onSkipDay) { Text(if (skippedComment.isNullOrBlank()) "Skip day" else "Edit skip comment") }
-            AppSecondaryButton(onClick = onCaloriesUsed) { Text(if (caloriesUsed == null) "Add used calories" else "Edit used calories") }
+        Spacer(Modifier.height(6.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AppSecondaryButton(onClick = onCaloriesUsed, modifier = Modifier.weight(1f).height(MainTopBoxHeight), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp), containerColor = secondaryGray, contentColor = upperSectionContent, borderColor = secondaryGrayBorder) {
+                Text("Used kcal", style = MaterialTheme.typography.bodyLarge, color = upperSectionContent, maxLines = 1, softWrap = false)
+            }
+            AppSecondaryButton(onClick = onSkipDay, modifier = Modifier.weight(1f).height(MainTopBoxHeight), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp), containerColor = secondaryGray, contentColor = upperSectionContent, borderColor = secondaryGrayBorder) {
+                Text("Skip day", style = MaterialTheme.typography.bodyLarge, color = upperSectionContent, maxLines = 1, softWrap = false)
+            }
+            AppSecondaryButton(onClick = onFoodDb, modifier = Modifier.weight(1f).height(MainTopBoxHeight), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp), containerColor = secondaryGray, contentColor = upperSectionContent, borderColor = secondaryGrayBorder) {
+                Text("Food DB", style = MaterialTheme.typography.bodyLarge, color = upperSectionContent, maxLines = 1, softWrap = false)
+            }
         }
-        if (caloriesUsed != null) {
-            Spacer(Modifier.height(8.dp))
-            AppTextButton(onClick = onClearCaloriesUsed) { Text("Remove used calories") }
-        }
-        Spacer(Modifier.height(8.dp))
-        AppTextButton(onClick = onFoodDb) { Text("Food database") }
-
         if (!skippedComment.isNullOrBlank()) {
             Spacer(Modifier.height(12.dp))
             AppSectionCard(
@@ -2631,6 +2802,7 @@ fun TodayScreen(
                 SummaryMode.Monthly -> "Monthly averages (${formatMonthYear(monthlySummary.monthStart)})"
             },
             modifier = Modifier.fillMaxWidth(),
+            containerColor = palette.nutritionalPanelBackground,
             subtitle = when (summaryMode) {
                 SummaryMode.Daily -> if (skippedComment.isNullOrBlank()) {
                     null
@@ -2759,11 +2931,14 @@ fun TodayScreen(
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
-                                AppTextButton(onClick = { onEditEntry(entry) }) { Text("Edit") }
+                                AppTextButton(
+                                    onClick = { onEditEntry(entry) },
+                                    contentColor = palette.editButtonColor
+                                ) { Text("Edit") }
                                 AppTextButton(onClick = {
                                     repository.deleteDailyEntry(entry.id)
                                     onChanged()
-                                }) { Text("Delete") }
+                                }, contentColor = palette.deleteButtonColor) { Text("Delete") }
                             }
                         }
                     }
@@ -3111,7 +3286,7 @@ fun SettingsDialog(
                                 onClick = { onThemeSelected(preset) }
                             )
                             Text(
-                                text = preset.displayName(),
+                                text = preset.displayName,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -3125,7 +3300,7 @@ fun SettingsDialog(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Show Back buttons",
+                            text = "Show back buttons",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -3139,7 +3314,7 @@ fun SettingsDialog(
                     AppSecondaryButton(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onDataManagement
-                    ) { Text("Data Management") }
+                    ) { Text("Data management") }
                 }
 
             }
@@ -3208,7 +3383,7 @@ fun DataManagementDialog(
 
     AppAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Data Management", fontWeight = FontWeight.SemiBold) },
+        title = { Text("Data management", fontWeight = FontWeight.SemiBold) },
         text = {
             AppDialogBody {
                 AppDialogSection(title = "Backups") {
@@ -3307,8 +3482,8 @@ fun CaloriesUsedScreen(
     var error by remember { mutableStateOf<String?>(null) }
 
     AppFormScreen(
-        title = "Calories used",
-        subtitle = date,
+        title = "Used calories",
+        mainStyledTitle = true,
         onBack = onBack,
         showBackButtons = showBackButtons
     ) {
@@ -3330,7 +3505,7 @@ fun CaloriesUsedScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AppButton(onClick = {
+                AppMainPrimaryButton(onClick = {
                     val value = caloriesText.toDoubleOrNull()
                     if (value == null || value < 0.0) {
                         error = "Enter a valid number."
@@ -3339,7 +3514,7 @@ fun CaloriesUsedScreen(
                         onSaved()
                     }
                 }) { Text("Save") }
-                AppTextButton(onClick = {
+                AppMainSecondaryButton(onClick = {
                     repository.clearCaloriesUsed(date)
                     onSaved()
                 }) { Text("Remove used calories") }
@@ -3363,6 +3538,7 @@ fun SkipDayScreen(
     AppFormScreen(
         title = "Skip day",
         subtitle = date,
+        mainStyledTitle = true,
         onBack = onBack,
         showBackButtons = showBackButtons
     ) {
@@ -3384,7 +3560,7 @@ fun SkipDayScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AppButton(onClick = {
+                AppMainPrimaryButton(onClick = {
                     if (comment.isBlank()) {
                         error = "Enter a comment."
                     } else {
@@ -3392,7 +3568,7 @@ fun SkipDayScreen(
                         onSaved()
                     }
                 }) { Text("Save skip") }
-                AppTextButton(onClick = {
+                AppMainSecondaryButton(onClick = {
                     repository.clearSkippedDay(date)
                     onSaved()
                 }) { Text("Clear skip") }
@@ -3410,9 +3586,9 @@ fun FoodTypeSelector(
         FoodItemType.values().forEach { type ->
             val label = if (type == FoodItemType.BEVERAGE) "Beverages" else "Food"
             if (type == selectedType) {
-                AppButton(onClick = { onTypeSelected(type) }) { Text(label) }
+                AppMainPrimaryButton(onClick = { onTypeSelected(type) }) { Text(label) }
             } else {
-                AppSecondaryButton(onClick = { onTypeSelected(type) }) { Text(label) }
+                AppMainSecondaryButton(onClick = { onTypeSelected(type) }) { Text(label) }
             }
         }
     }
@@ -3434,7 +3610,7 @@ fun AddDatabaseItemScreen(
 
     AppFormScreen(
         title = addDatabaseItemTitle(itemType),
-        subtitle = "For $date",
+        mainStyledTitle = true,
         onBack = onBack,
         showBackButtons = showBackButtons
     ) {
@@ -3506,8 +3682,8 @@ fun AddIndividualMealScreen(
     var error by remember { mutableStateOf<String?>(null) }
 
     AppFormScreen(
-        title = "Add individual meal",
-        subtitle = "For $date",
+        title = "Add meal",
+        mainStyledTitle = true,
         onBack = onBack,
         showBackButtons = showBackButtons
     ) {
@@ -3709,6 +3885,7 @@ fun FoodDatabaseScreen(
     onChanged: () -> Unit
 ) {
     val context = LocalContext.current
+    val palette = LocalAppPalette.current
     val foodItems = remember(refresh) { repository.getFoodItems() }
     val nutrients = remember { repository.getNutrients() }
     var selectedType by remember { mutableStateOf(FoodItemType.FOOD) }
@@ -3755,17 +3932,17 @@ fun FoodDatabaseScreen(
     }
 
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-        Header("Food database", "Standard items with your practical units")
+        AppMainStyledHeading("Food database", "Standard items with your practical units")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AppButton(onClick = onAddFoodItem) { Text("Add item") }
+            AppMainPrimaryButton(onClick = onAddFoodItem) { Text("Add item") }
             if (showBackButtons) {
-                AppTextButton(onClick = onBack) { Text("Back") }
+                AppMainSecondaryButton(onClick = onBack) { Text("Back") }
             }
         }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AppSecondaryButton(onClick = { exportLauncher.launch("food-db.csv") }) { Text("Export CSV") }
-            AppSecondaryButton(onClick = { importLauncher.launch(arrayOf("text/*", "text/csv", "application/csv", "application/vnd.ms-excel", "*/*")) }) { Text("Import CSV") }
+            AppMainSecondaryButton(onClick = { exportLauncher.launch("food-db.csv") }) { Text("Export CSV") }
+            AppMainSecondaryButton(onClick = { importLauncher.launch(arrayOf("text/*", "text/csv", "application/csv", "application/vnd.ms-excel", "*/*")) }) { Text("Import CSV") }
         }
         Spacer(Modifier.height(8.dp))
         FoodTypeSelector(selectedType = selectedType, onTypeSelected = { selectedType = it })
@@ -3793,11 +3970,14 @@ fun FoodDatabaseScreen(
                                 Text(item.name, fontWeight = FontWeight.Bold)
                                 Text("Unit: ${item.defaultUnit}")
                             }
-                            AppTextButton(onClick = { onEditFoodItem(item) }) { Text("Edit") }
+                            AppTextButton(
+                                onClick = { onEditFoodItem(item) },
+                                contentColor = palette.editButtonColor
+                            ) { Text("Edit") }
                             AppTextButton(onClick = {
                                 repository.deleteFoodItem(item.id)
                                 onChanged()
-                            }) { Text("Delete") }
+                            }, contentColor = palette.deleteButtonColor) { Text("Delete") }
                         }
                     }
                 }

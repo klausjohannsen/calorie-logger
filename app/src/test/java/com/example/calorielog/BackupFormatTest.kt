@@ -55,6 +55,27 @@ class BackupFormatTest {
     }
 
     @Test
+    fun backedUpLegacyThemePreferencesRemainReadableAndMapToLightThemes() {
+        listOf(
+            "Forest" to ThemePreset.Turquoise,
+            "Forest4" to ThemePreset.Turquoise,
+            "CoolBlueGray" to ThemePreset.Blue,
+            "CoolBlueGray4" to ThemePreset.Blue
+        ).forEach { (savedTheme, expectedTheme) ->
+            val bytes = backupZipBytes(
+                database = "isolated database".toByteArray(),
+                settings = mapOf("theme_preset" to savedTheme),
+                applicationVersion = "test",
+                createdAt = "2026-10-31T12:00:00Z",
+                schemaVersion = FOOD_DATABASE_VERSION
+            )
+            val contents = readAndValidateBackup(ByteArrayInputStream(bytes), FOOD_DATABASE_VERSION)
+            val restoredPreference = backupSettings(contents.settings)["theme_preset"]
+            assertEquals(expectedTheme, themePresetFromStoredName(restoredPreference))
+        }
+    }
+
+    @Test
     fun newerSchemaIsRejectedBeforeRestore() {
         val bytes = backupZipBytes(
             database = byteArrayOf(1, 2, 3),
